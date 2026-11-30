@@ -8,6 +8,7 @@ interface Props {
   multicams: MulticamGroup[]
   sfx: SfxInfo[]
   progress: Record<string, string>
+  uploading: { label: string; pct: number; stage: string } | null
   transcriptionOn: boolean
   onUpload: (files: File[]) => void
   onAppend: (src: { assetId?: string; multicamId?: string }) => void
@@ -28,7 +29,7 @@ export function MediaBin(p: Props) {
     <aside
       className="bin"
       onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => { e.preventDefault(); const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('video/')); if (files.length) p.onUpload(files) }}
+      onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); p.onUpload([...e.dataTransfer.files]) }}
     >
       <div className="seg">
         <button className={tab === 'media' ? 'on' : ''} onClick={() => setTab('media')}>Media</button>
@@ -37,10 +38,16 @@ export function MediaBin(p: Props) {
       {tab === 'media' ? (
         <>
           <label className="upload">
-            <input type="file" accept="video/*" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
+            <input type="file" accept="video/*,.mov,.mkv,.mts,.m2ts,.avi,.wmv" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
             <strong>Import footage</strong>
             <span>Drop videos here or click</span>
           </label>
+          {p.uploading && (
+            <div className="uploading">
+              <div className="uploading-row"><span className="uploading-name">{p.uploading.label}</span><span>{p.uploading.stage === 'Uploading' ? `${p.uploading.pct}%` : p.uploading.stage + '…'}</span></div>
+              <div className="bar"><div style={{ width: `${p.uploading.stage === 'Uploading' ? p.uploading.pct : 100}%` }} className={p.uploading.stage === 'Uploading' ? '' : 'pulse'} /></div>
+            </div>
+          )}
           {picked.length >= 2 && (
             <button className="primary block" onClick={() => { p.onCreateMulticam(picked); setPicked([]) }}>
               Make multicam from {picked.length} angles

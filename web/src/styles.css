@@ -301,3 +301,12 @@ input.big { width: 100%; font-size: 15px; padding: 11px 13px; margin-bottom: 12p
 .region span { position: absolute; left: -2px; top: -18px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; }
 .region-btn.on { color: var(--accent); background: rgba(198,255,61,.12); }
 .tl-item.effect { background: linear-gradient(180deg, #2f7cf6, #1d55b5); }
+
+/* upload progress */
+.uploading { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line, #2a2a2a); border-radius: 8px; font-size: 12px; }
+.uploading-row { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.uploading-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.uploading .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.uploading .bar > div { height: 100%; background: var(--accent, #c6ff3d); transition: width 0.2s; }
+.uploading .bar > div.pulse { animation: uppulse 1s ease-in-out infinite alternate; }
+@keyframes uppulse { from { opacity: 0.4 } to { opacity: 1 } }

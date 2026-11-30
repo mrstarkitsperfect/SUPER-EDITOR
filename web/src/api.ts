@@ -30,11 +30,23 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
 
 export const api = {
   state: () => req<AppState>('GET', '/api/state'),
-  upload: (files: File[]) => {
-    const fd = new FormData()
-    files.forEach((f) => fd.append('files', f))
-    return req<{ asset: MediaAsset; jobId: string }[]>('POST', '/api/media', fd)
-  },
+  upload: (files: File[], onProgress?: (fraction: number) => void) =>
+    new Promise<{ asset: MediaAsset; jobId: string }[]>((resolve, reject) => {
+      const fd = new FormData()
+      files.forEach((f) => fd.append('files', f))
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', '/api/media')
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
+      xhr.upload.onload = () => onProgress?.(1)
+      xhr.onerror = () => reject(new Error("Upload failed: can't reach the Stylecut server. Is `npm run dev` still running?"))
+      xhr.onload = () => {
+        let j: unknown = {}
+        try { j = JSON.parse(xhr.responseText) } catch { /* not json */ }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(j as { asset: MediaAsset; jobId: string }[])
+        else reject(new Error((j as { error?: string }).error ?? `Upload failed (${xhr.status})`))
+      }
+      xhr.send(fd)
+    }),
   deleteMedia: (id: string) => req('DELETE', `/api/media/${id}`),
   transcribe: (id: string) => req<{ jobId: string }>('POST', `/api/media/${id}/transcribe`),
   learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }) => {
@@ -74,3 +86,7 @@ export async function waitJob<T>(id: string, onProgress?: (p: number, msg: strin
 }
 
 export type { ClipSuggestion, EditResult }
+
+const VIDEO_EXT = /\.(mp4|mov|m4v|mkv|webm|avi|mts|m2ts|mpg|mpeg|wmv|3gp|flv|ts|hevc|mxf)$/i
+/** Browsers on Windows often give .mov/.mkv/.mts files an empty type, so check the extension too. */
+export const isVideoFile = (f: File) => f.type.startsWith('video/') || VIDEO_EXT.test(f.name)

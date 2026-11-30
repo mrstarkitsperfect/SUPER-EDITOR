@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipItem, ClipSuggestion, EditResult, Region, Timeline } from '../../shared/types'
-import { api, waitJob, type AppState } from './api'
+import { api, isVideoFile, waitJob, type AppState } from './api'
 import { Inspector } from './components/Inspector'
 import { MediaBin } from './components/MediaBin'
 import { MulticamStrip } from './components/MulticamStrip'
@@ -30,6 +30,7 @@ export default function App() {
   const [exporting, setExporting] = useState<string | null>(null)
   const [exported, setExported] = useState<{ url: string; name: string } | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [uploading, setUploading] = useState<{ label: string; pct: number; stage: string } | null>(null)
   const [drawing, setDrawing] = useState(false)
   const [regions, setRegions] = useState<Region[]>([])
   const [history, setHistory] = useState<{ prompt: string; explanation: string[] }[]>([])
@@ -38,7 +39,7 @@ export default function App() {
   const notify = useCallback((msg: string, kind: Toast['kind'] = 'info') => {
     const id = Date.now() + Math.random()
     setToasts((t) => [...t, { id, msg, kind }])
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 7000 : 3500)
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 15000 : 3500)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -150,13 +151,34 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [tab, selected, playhead, change, undo, redo, mcGroup, switchAngle])
 
+  // Dropping files anywhere imports them, instead of the browser opening the video in a new tab.
+  const uploadRef = useRef<(f: File[]) => void>(() => {})
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files')
+    const over = (e: DragEvent) => { if (hasFiles(e)) e.preventDefault() }
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e) || e.defaultPrevented) return
+      e.preventDefault()
+      uploadRef.current([...(e.dataTransfer?.files ?? [])])
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    return () => { window.removeEventListener('dragover', over); window.removeEventListener('drop', drop) }
+  }, [])
+
   // ---------- actions ----------
-  const upload = async (files: File[]) => {
+  const upload = async (all: File[]) => {
+    const files = all.filter(isVideoFile)
+    const skipped = all.length - files.length
+    if (skipped) notify(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't videos" : "isn't a video"}`, 'error')
     if (!files.length) return
-    notify(`Importing ${files.length} file${files.length > 1 ? 's' : ''}…`)
+    const label = files.length > 1 ? `${files.length} videos` : files[0].name
+    setUploading({ label, pct: 0, stage: 'Uploading' })
     try {
-      const res = await api.upload(files)
+      const res = await api.upload(files, (f) => setUploading({ label, pct: Math.round(f * 100), stage: f >= 1 ? 'Reading video' : 'Uploading' }))
+      setUploading(null)
       await refresh()
+      notify(`Imported ${label}`)
       for (const { asset, jobId } of res) {
         setProgress((p) => ({ ...p, [asset.id]: 'analyzing' }))
         waitJob(jobId, (_p, m) => setProgress((p) => ({ ...p, [asset.id]: m.toLowerCase() })))
@@ -165,9 +187,12 @@ export default function App() {
           .finally(() => setProgress((p) => { const n = { ...p }; delete n[asset.id]; return n }))
       }
     } catch (e) {
+      setUploading(null)
       notify((e as Error).message, 'error')
     }
   }
+
+  uploadRef.current = upload
 
   const append = async (src: { assetId?: string; multicamId?: string }) => {
     if (!tl) return
@@ -282,6 +307,7 @@ export default function App() {
             multicams={state.multicams}
             sfx={state.sfx}
             progress={progress}
+            uploading={uploading}
             transcriptionOn={state.capabilities.transcription}
             onUpload={upload}
             onAppend={append}
@@ -341,7 +367,7 @@ export default function App() {
         />
       )}
 
-      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`}>{t.msg}</div>)}</div>
+      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`} title="Click to dismiss" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>{t.msg}</div>)}</div>
     </div>
   )
 }
