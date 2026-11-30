@@ -1,5 +1,6 @@
 // Deterministic edit engine: everything the AI decides is expressed as parameters
 // or operations that this module applies to the timeline.
+import { clipAt, flatClips, isVideo, mainAngleOf } from "./angles.ts";
 import type {
   Analysis, ClipItem, MediaAsset, MulticamGroup, PlanParams, Range, StyleProfile,
   Timeline, TimelineItem, Track, Transcript,
@@ -72,16 +73,16 @@ export function resolveSource(clip: Pick<ClipItem, "assetId" | "multicamId" | "a
   }
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return null;
-  // audio-only angles (a recorder track) have no picture: show the first camera instead
+  // the chosen camera if it's rolling; else the main camera; else any camera that is (audio-only angles have no picture)
   const pick = (i: number) => {
-    const ang = g.angles[i];
-    const asset = ang && ctx.media.find((m) => m.id === ang.assetId);
-    return asset && asset.hasVideo !== false ? { asset, time: t - ang.offset } : null;
+    const at = clipAt(g.angles[i], t, ctx.media);
+    return at && isVideo(at.asset) ? { asset: at.asset, time: at.time } : null;
   };
-  const want = clip.angle ?? 0;
-  if (pick(want)) return pick(want);
-  for (let i = 0; i < g.angles.length; i++) if (pick(i)) return pick(i);
-  return null;
+  for (const i of [clip.angle ?? mainAngleOf(g, ctx.media), mainAngleOf(g, ctx.media), ...g.angles.keys()]) { const r = pick(i); if (r) return r; }
+  // nothing rolling: hold on the chosen camera's nearest file (renders as black outside it)
+  const ang = g.angles[clip.angle ?? 0] ?? g.angles[0];
+  const asset = ctx.media.find((m) => m.id === ang.assetId);
+  return asset && isVideo(asset) ? { asset, time: t - ang.offset } : null;
 }
 
 /** Where a clip's sound comes from: the group's main audio angle when one is set, else the clip's own source. */
@@ -92,10 +93,27 @@ export function resolveAudio(clip: Pick<ClipItem, "assetId" | "multicamId" | "an
   }
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return null;
-  const i = typeof g.mainAudio === "number" && g.angles[g.mainAudio] ? g.mainAudio : (clip.angle ?? 0);
-  const ang = g.angles[i] ?? g.angles[0];
-  const asset = ctx.media.find((m) => m.id === ang.assetId);
-  return asset ? { asset, time: t - ang.offset, angle: i } : null;
+  const order = typeof g.mainAudio === "number" && g.angles[g.mainAudio] ? [g.mainAudio] : [];
+  order.push(clip.angle ?? mainAngleOf(g, ctx.media));
+  // the main source stopped (or has a gap): use whichever other source has sound then
+  order.push(...(g.audioScores ?? []).map((x) => x.angle), ...g.angles.keys());
+  for (const i of order) {
+    const at = clipAt(g.angles[i], t, ctx.media);
+    if (at?.asset.hasAudio) return { asset: at.asset, time: at.time, angle: i };
+  }
+  return null;
+}
+
+/** Group times inside [a, b) where some file of the group starts or stops: a render piece must not cross one. */
+export function fileBoundaries(clip: Pick<ClipItem, "multicamId">, a: number, b: number, ctx: Ctx): number[] {
+  const g = clip.multicamId ? ctx.multicams.find((m) => m.id === clip.multicamId) : undefined;
+  if (!g) return [];
+  const out = new Set<number>();
+  for (const c of flatClips(g)) {
+    const d = ctx.media.find((m) => m.id === c.assetId)?.duration ?? 0;
+    for (const x of [c.offset, c.offset + d]) if (x > a + 0.05 && x < b - 0.05) out.add(Math.round(x * 1000) / 1000);
+  }
+  return [...out].sort((x, y) => x - y);
 }
 
 export function sourceDuration(clip: Pick<ClipItem, "assetId" | "multicamId">, ctx: Ctx): number {
@@ -108,17 +126,19 @@ function sourceAnalysis(clip: ClipItem, ctx: Ctx): { analysis?: Analysis; shift:
   if (clip.assetId) return { analysis: ctx.media.find((m) => m.id === clip.assetId)?.analysis, shift: 0 };
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return { shift: 0 };
-  const a = ctx.media.find((m) => m.id === g.angles[0].assetId);
-  return { analysis: a?.analysis, shift: g.angles[0].offset };
+  // the sound source's first file (pauses and energy come from what you hear)
+  const ang = g.angles[typeof g.mainAudio === "number" && g.angles[g.mainAudio] ? g.mainAudio : mainAngleOf(g, ctx.media)] ?? g.angles[0];
+  const a = ctx.media.find((m) => m.id === ang.assetId);
+  return { analysis: a?.analysis, shift: ang.offset };
 }
 
 export function sourceTranscript(clip: ClipItem, ctx: Ctx): { transcript?: Transcript; shift: number } {
   if (clip.assetId) return { transcript: ctx.media.find((m) => m.id === clip.assetId)?.transcript, shift: 0 };
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return { shift: 0 };
-  for (const ang of g.angles) {
-    const a = ctx.media.find((m) => m.id === ang.assetId);
-    if (a?.transcript) return { transcript: a.transcript, shift: ang.offset };
+  for (const c of flatClips(g)) {
+    const a = ctx.media.find((m) => m.id === c.assetId);
+    if (a?.transcript) return { transcript: a.transcript, shift: c.offset };
   }
   return { shift: 0 };
 }
@@ -171,6 +191,8 @@ export function ripple(track: Track) {
 const round = (x: number) => Math.round(x * 1000) / 1000;
 
 /** Base timeline: each asset / multicam back to back on V1. */
+const mainOf = (gid: string | undefined, ctx: Ctx) => { const g = ctx.multicams.find((m) => m.id === gid); return g ? mainAngleOf(g, ctx.media) : 0; };
+
 export function appendSource(tl: Timeline, src: { assetId?: string; multicamId?: string }, ctx: Ctx) {
   const asset = src.assetId ? ctx.media.find((m) => m.id === src.assetId) : undefined;
   if (asset && asset.hasVideo === false) {
@@ -186,7 +208,7 @@ export function appendSource(tl: Timeline, src: { assetId?: string; multicamId?:
   const start = v1.items.reduce((m, i) => Math.max(m, i.start + i.duration), 0);
   v1.items.push({
     id: id("it"), type: "clip", start: round(start), duration: round(dur), srcIn: 0, zoom: 1, volume: 1,
-    ...(src.assetId ? { assetId: src.assetId } : { multicamId: src.multicamId, angle: 0 }),
+    ...(src.assetId ? { assetId: src.assetId } : { multicamId: src.multicamId, angle: mainOf(src.multicamId, ctx) }),
   });
 }
 
@@ -251,14 +273,28 @@ function energyOf(analysis: Analysis | undefined, r: Range, shift: number) {
   return s / (b - a);
 }
 
+/** The next camera after `from` that is rolling at group time t (cycles through up to 9 cameras). */
+function nextCamera(g: MulticamGroup, from: number, t: number, ctx: Ctx) {
+  for (let k = 1; k <= g.angles.length; k++) {
+    const i = (from + k + g.angles.length) % g.angles.length;
+    const at = clipAt(g.angles[i], t, ctx.media);
+    if (at && isVideo(at.asset)) return i;
+  }
+  return mainAngleOf(g, ctx.media);
+}
+
 /** Pick the angle whose own audio is loudest (relative to its average) during a range. */
 export function loudestAngle(g: MulticamGroup, r: Range, ctx: Ctx): number {
-  let best = 0, bestScore = -1;
+  let best = mainAngleOf(g, ctx.media), bestScore = -1;
+  const mid = (r.start + r.end) / 2;
   g.angles.forEach((ang, i) => {
-    const a = ctx.media.find((m) => m.id === ang.assetId)?.analysis;
+    if (!clipAt(ang, mid, ctx.media) || !isVideo(clipAt(ang, mid, ctx.media)!.asset)) return; // camera not rolling
+    const src = g.angles[ang.voiceFrom ?? i] ?? ang;
+    const at = clipAt(src, mid, ctx.media);
+    const a = at?.asset.analysis;
     if (!a?.envelope.length) return;
     const mean = a.envelope.reduce((x, y) => x + y, 0) / a.envelope.length || 1;
-    const score = energyOf(a, r, ang.offset) / mean;
+    const score = energyOf(a, r, at!.clip.offset) / mean;
     if (score > bestScore) { bestScore = score; best = i; }
   });
   return best;
@@ -306,9 +342,9 @@ export function applyStyle(tl: Timeline, params: PlanParams, ctx: Ctx, bounds?: 
           if (params.multicamAutoSwitch) {
             piece.angle = loudestAngle(g, r, ctx);
             // avoid staying on one angle for too many shots in a row
-            if (piece.angle === lastAngle && shotIndex % 4 === 3) piece.angle = (lastAngle + 1) % g.angles.length;
+            if (piece.angle === lastAngle && shotIndex % 4 === 3) piece.angle = nextCamera(g, lastAngle, (r.start + r.end) / 2, ctx);
           } else {
-            piece.angle = shotIndex % g.angles.length;
+            piece.angle = nextCamera(g, shotIndex === 0 ? -1 : lastAngle, (r.start + r.end) / 2, ctx);
           }
           lastAngle = piece.angle;
         }

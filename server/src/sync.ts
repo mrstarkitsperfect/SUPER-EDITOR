@@ -5,7 +5,7 @@
 // the median (~1 ms, and it spots clock drift). Angles that match the reference poorly are retried
 // against every angle that already synced well (e.g. two cameras that both hear the host but not the guest).
 import type { MediaAsset, SyncMethod } from "../../shared/types.ts";
-import { pcmRange, startStamp } from "./ffmpeg.ts";
+import { energyFrames, pcmRange, startStamp } from "./ffmpeg.ts";
 import { assetPath } from "./store.ts";
 
 const COARSE = 100; // envelope samples per second, coarse pass
@@ -159,11 +159,14 @@ const median = (xs: number[]) => {
 
 interface Track { asset: MediaAsset; file: string; coarse?: Float32Array }
 
-async function coarseEnv(t: Track, seconds: number) {
+/** Onset envelope of the whole file (up to 4 hours), streamed so long recordings stay light. */
+async function coarseEnv(t: Track) {
   if (!t.coarse) {
-    // 4 kHz is plenty for 100 Hz envelopes and keeps an hour of audio around 60 MB
-    const x = await pcmRange(t.file, 4000, 0, Math.min(t.asset.duration, seconds), VOICE);
-    t.coarse = onsetEnvelope(x, 4000, COARSE);
+    const e = await energyFrames(t.file, 4000, 4000 / COARSE, `atrim=end=${4 * 3600},${VOICE}`);
+    const out = new Float32Array(e.length);
+    let prev = Math.log10(e[0] + 1e-9);
+    for (let k = 1; k < e.length; k++) { const l = Math.log10(e[k] + 1e-9); out[k] = Math.max(0, l - prev); prev = l; }
+    t.coarse = zNorm(out);
   }
   return t.coarse;
 }
@@ -270,7 +273,9 @@ async function phatRefine(ref: Track, other: Track, guess: number, at: number): 
 
 /** Coarse + fine audio match of `other` against `ref`. */
 async function audioMatch(ref: Track, other: Track, seconds: number) {
-  const R = await coarseEnv(ref, seconds), O = await coarseEnv(other, seconds);
+  const R = await coarseEnv(ref);
+  // the other file only needs its first stretch to be found anywhere in the reference
+  const O = (await coarseEnv(other)).subarray(0, seconds * COARSE);
   if (R.length < COARSE * 5 || O.length < COARSE * 5) return { lag: 0, confidence: 0, drift: 0 };
   const p = xcorrFFT(R, O, Math.min(COARSE * 10, Math.floor(Math.min(R.length, O.length) * 0.5)));
   let lag = (p.lag + p.frac) / COARSE;
@@ -294,86 +299,133 @@ async function clapTime(t: Track, within: number): Promise<number | null> {
 
 // ---------- entry point ----------
 
+export interface SyncOptions {
+  thorough?: boolean;
+  onProgress?: (p: number, m: string) => void;
+  /** Files already placed (adding to an existing group): index -> offset. They stay where they are. */
+  fixed?: Map<number, number>;
+  /** Same key = same camera. Lets a later file be placed from its camera's own clock when its sound can't be matched. */
+  camera?: string[];
+  /** Recording start times from file metadata (seconds), used with `camera`. */
+  created?: (number | undefined)[];
+}
+
 /** Lines up `assets` (index 0..n-1) with the chosen method. */
-export async function syncAngles(assets: MediaAsset[], method: SyncMethod, opts: { thorough?: boolean; onProgress?: (p: number, m: string) => void } = {}): Promise<SyncResult> {
-  const { onProgress } = opts;
+export async function syncAngles(assets: MediaAsset[], method: SyncMethod, opts: SyncOptions = {}): Promise<SyncResult> {
+  const { onProgress, fixed } = opts;
   const tracks: Track[] = assets.map((a) => ({ asset: a, file: assetPath(a) }));
   const n = assets.length;
   const lag = new Array<number>(n).fill(0); // start time relative to the reference
   const conf = new Array<number>(n).fill(0);
   const notes: string[] = [];
   const audio = assets.map((a) => !!a.hasAudio);
-  // reference: the longest asset with sound (a recorder that ran the whole time sees every camera)
-  let ref = assets.reduce((bi, a, i) => (audio[i] && (!audio[bi] || a.duration > assets[bi].duration) ? i : bi), 0);
-  if (!audio[ref]) ref = 0;
+  const pinned = (i: number) => !!fixed?.has(i);
+  // reference: the longest file with sound (a recorder that ran the whole time sees every camera); placed files first
+  const pool = fixed?.size ? [...fixed.keys()] : assets.map((_, i) => i);
+  let ref = pool.reduce((bi, i) => (audio[i] && (!audio[bi] || assets[i].duration > assets[bi].duration) ? i : bi), pool[0]);
+  if (!audio[ref]) ref = pool[0];
+  if (fixed) for (const [i, off] of fixed) { lag[i] = off; conf[i] = 1; }
   conf[ref] = 1;
-  const seconds = opts.thorough ? 2 * 3600 : 25 * 60;
+  const seconds = opts.thorough ? 4 * 3600 : 30 * 60;
+  const todo = assets.map((_, i) => i).filter((i) => i !== ref && !pinned(i));
 
   if (method === "start") {
-    conf.fill(1);
+    for (const i of todo) { lag[i] = lag[ref]; conf[i] = 1; }
     notes.push("All angles start together (no analysis).");
   } else if (method === "timecode") {
     const stamps = await Promise.all(tracks.map((t) => startStamp(t.file).catch(() => ({}) as { timecode?: number; created?: number })));
     const key: "timecode" | "created" | null = stamps.every((s) => s.timecode != null) ? "timecode" : stamps.every((s) => s.created != null) ? "created" : null;
     if (!key) throw new Error("Not every file has a timecode or recording time. Try Audio or Clap sync.");
     notes.push(key === "timecode" ? "Used embedded timecode." : "Used file recording times (camera clocks).");
-    for (let i = 0; i < n; i++) {
-      if (i === ref) continue;
+    for (const i of todo) {
       onProgress?.(0.1 + (0.8 * i) / n, `Checking ${assets[i].name}`);
-      lag[i] = stamps[i][key]! - stamps[ref][key]!;
+      lag[i] = lag[ref] + stamps[i][key]! - stamps[ref][key]!;
       conf[i] = key === "timecode" ? 0.7 : 0.4;
       if (audio[i] && audio[ref]) {
         // clocks are only roughly right: let the audio settle it within a few seconds
-        await coarseEnv(tracks[i], seconds);
-        const f = await refine(tracks[ref], tracks[i], lag[i], key === "timecode" ? 1 : 3).catch(() => null);
-        if (f) { lag[i] = f.lag; conf[i] = Math.max(conf[i], 0.6 + 0.4 * f.ok); }
+        await coarseEnv(tracks[i]);
+        const f = await refine(tracks[ref], tracks[i], lag[i] - lag[ref], key === "timecode" ? 1 : 3).catch(() => null);
+        if (f) { lag[i] = lag[ref] + f.lag; conf[i] = Math.max(conf[i], 0.6 + 0.4 * f.ok); }
       }
     }
   } else if (method === "clap") {
     onProgress?.(0.1, "Finding the clap in each angle");
     const claps = await Promise.all(tracks.map((t, i) => (audio[i] ? clapTime(t, 180) : Promise.resolve(null))));
     if (claps[ref] == null) throw new Error(`No clear clap in the first 3 minutes of ${assets[ref].name}. Try Audio sync.`);
-    for (let i = 0; i < n; i++) {
-      if (i === ref) continue;
-      if (claps[i] == null) { notes.push(`No clap found in ${assets[i].name}; it starts at 0.`); continue; }
-      lag[i] = claps[ref]! - claps[i]!;
+    for (const i of todo) {
+      if (claps[i] == null) { notes.push(`No clap found in ${assets[i].name}.`); continue; }
+      lag[i] = lag[ref] + claps[ref]! - claps[i]!;
       conf[i] = 0.6;
-      await coarseEnv(tracks[i], seconds);
-      const f = await refine(tracks[ref], tracks[i], lag[i], 0.15).catch(() => null);
-      if (f) { lag[i] = f.lag; conf[i] = 0.6 + 0.4 * f.ok; }
+      await coarseEnv(tracks[i]);
+      const f = await refine(tracks[ref], tracks[i], lag[i] - lag[ref], 0.15).catch(() => null);
+      if (f) { lag[i] = lag[ref] + f.lag; conf[i] = 0.6 + 0.4 * f.ok; }
     }
   } else {
     // audio
-    for (let i = 0; i < n; i++) {
-      onProgress?.(0.05 + (0.35 * i) / n, `Reading audio from ${assets[i].name}`);
-      if (audio[i]) await coarseEnv(tracks[i], seconds);
+    for (const [k, i] of [ref, ...todo].entries()) {
+      onProgress?.(0.05 + (0.35 * k) / n, `Reading audio from ${assets[i].name}`);
+      if (audio[i]) await coarseEnv(tracks[i]);
     }
-    const done = new Set([ref]);
-    for (let i = 0; i < n; i++) {
-      if (i === ref || !audio[i]) continue;
-      onProgress?.(0.4 + (0.45 * i) / n, `Lining up ${assets[i].name}`);
+    const done = new Set([ref, ...(fixed?.keys() ?? [])].filter((i) => audio[i]));
+    for (const [k, i] of todo.entries()) {
+      if (!audio[i]) continue;
+      onProgress?.(0.4 + (0.4 * k) / Math.max(1, todo.length), `Lining up ${assets[i].name}`);
       const m = await audioMatch(tracks[ref], tracks[i], seconds);
-      lag[i] = m.lag; conf[i] = m.confidence;
+      lag[i] = lag[ref] + m.lag; conf[i] = m.confidence;
       if (Math.abs(m.drift) > 0.00005) notes.push(`${assets[i].name} drifts about ${Math.round(Math.abs(m.drift) * 3600 * 1000)} ms per hour against ${assets[ref].name}.`);
       if (m.confidence >= 0.5) done.add(i);
     }
-    // weak matches: try against every angle that synced well
-    for (let i = 0; i < n; i++) {
-      if (done.has(i) || !audio[i] || i === ref) continue;
-      for (const j of [...done]) {
-        if (j === ref) continue;
-        onProgress?.(0.88, `Re-checking ${assets[i].name} against ${assets[j].name}`);
-        const m = await audioMatch(tracks[j], tracks[i], seconds);
-        if (m.confidence > conf[i]) { lag[i] = lag[j] + m.lag; conf[i] = m.confidence * conf[j]; }
+    // weak matches (e.g. a camera restarted after the reference stopped): try every file that synced well,
+    // again and again while that keeps placing more files
+    const tried = new Set<string>();
+    for (let progress = true; progress;) {
+      progress = false;
+      for (const i of todo) {
+        if (done.has(i) || !audio[i]) continue;
+        for (const j of [...done]) {
+          if (j === ref || tried.has(`${i}:${j}`)) continue;
+          tried.add(`${i}:${j}`);
+          onProgress?.(0.85, `Re-checking ${assets[i].name} against ${assets[j].name}`);
+          const m = await audioMatch(tracks[j], tracks[i], seconds);
+          if (m.confidence * conf[j] > conf[i]) { lag[i] = lag[j] + m.lag; conf[i] = Math.round(m.confidence * conf[j] * 100) / 100; }
+        }
+        if (conf[i] >= 0.5) { done.add(i); progress = true; }
       }
-      if (conf[i] >= 0.5) done.add(i);
-    }
-    for (let i = 0; i < n; i++) {
-      if (!audio[i]) notes.push(`${assets[i].name} has no sound, so it starts at 0. Nudge it by hand.`);
-      else if (conf[i] < 0.35) notes.push(`${assets[i].name} matched weakly. Check it, or try Clap or Timecode sync.`);
     }
   }
-  const min = Math.min(...lag);
+
+  // still unplaced: use its own camera's clock (a later file from a camera that's already placed)
+  if (opts.camera && opts.created) {
+    const placed = (j: number) => conf[j] >= 0.5 || j === ref || pinned(j);
+    for (const i of todo) {
+      if (placed(i)) continue;
+      const key = opts.camera[i], ci = opts.created[i];
+      const sib = assets.map((_, j) => j).filter((j) => j !== i && opts.camera![j] === key && placed(j) && opts.created![j] != null)
+        .sort((a, b) => Math.abs(opts.created![a]! - ci!) - Math.abs(opts.created![b]! - ci!))[0];
+      if (ci == null || sib == null) continue;
+      let guess = lag[sib] + (ci - opts.created[sib]!);
+      let c = 0.4;
+      // the clock gets it within a few seconds; the sound of whatever overlaps it pins it down
+      if (audio[i]) {
+        for (const j of assets.map((_, k) => k).filter((k) => placed(k) && audio[k] && k !== i)) {
+          const o = guess - lag[j];
+          if (o > assets[j].duration - 4 || o + assets[i].duration < 4) continue;
+          await coarseEnv(tracks[i]); await coarseEnv(tracks[j]);
+          const f = await refine(tracks[j], tracks[i], o, 3).catch(() => null);
+          if (f && f.ok > 0) { guess = lag[j] + f.lag; c = 0.6 + 0.4 * f.ok; break; }
+        }
+      }
+      lag[i] = guess; conf[i] = Math.round(c * 100) / 100;
+      notes.push(`${assets[i].name} was placed using its camera's clock, next to ${assets[sib].name}${c < 0.6 ? ". Check it and nudge if needed" : ""}.`);
+    }
+  }
+  for (const i of todo) {
+    if (method !== "audio") break;
+    if (!audio[i] && conf[i] < 0.35) notes.push(`${assets[i].name} has no sound, so it starts with the reference. Nudge it by hand.`);
+    else if (conf[i] < 0.35) notes.push(`${assets[i].name} matched weakly. Check it, or try Clap or Timecode sync.`);
+  }
+  // placed files keep their offsets; otherwise the earliest file starts at 0
+  const min = fixed?.size ? 0 : Math.min(...lag);
   return {
     offsets: lag.map((l) => Math.round((l - min) * 10000) / 10000),
     confidence: conf.map((c) => Math.round(c * 100) / 100),

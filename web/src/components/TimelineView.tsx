@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipItem, Timeline, TimelineItem, Track } from '../../../shared/types'
-import { duration, fmt, ripple, splitAt, type Sources } from '../timeline'
+import { duration, fmt, resolveAudio, resolveClip, ripple, splitAt, type Sources } from '../timeline'
 import { moveInV1 } from '../edit'
 import { Icon } from './Icon'
 
@@ -36,24 +36,20 @@ function clipLabel(it: ClipItem, src: Sources) {
   return `${g?.name ?? 'Multicam'} · ${g?.angles[it.angle ?? 0]?.label ?? 'Cam'}`
 }
 function clipThumb(it: ClipItem, src: Sources) {
-  const aid = it.assetId ?? src.multicams.find((m) => m.id === it.multicamId)?.angles[it.angle ?? 0]?.assetId
-  return src.media.find((m) => m.id === aid)?.thumb
+  return resolveClip(it, it.start, src)?.asset.thumb
 }
 
 function Waveform({ it, src, width }: { it: Pick<ClipItem, 'assetId' | 'multicamId' | 'angle' | 'srcIn' | 'duration'>; src: Sources; width: number }) {
   const path = useMemo(() => {
-    const g = it.multicamId ? src.multicams.find((m) => m.id === it.multicamId) : undefined
-    // the sound comes from the group's main-audio angle when one is picked
-    const ang = g?.angles[typeof g.mainAudio === 'number' ? g.mainAudio : (it.angle ?? 0)]
-    const asset = src.media.find((m) => m.id === (it.assetId ?? ang?.assetId))
-    const env = asset?.analysis?.envelope
-    if (!env?.length || width < 4) return ''
-    const shift = ang?.offset ?? 0
+    if (width < 4) return ''
+    // multicam: whichever file the sound comes from at each moment
+    const probe = { ...it, start: 0, type: 'clip', id: '', zoom: 1, volume: 1 } as ClipItem
     const n = Math.max(2, Math.min(400, Math.floor(width / 2)))
     let d = ''
     for (let i = 0; i < n; i++) {
-      const t = it.srcIn - shift + (i / n) * it.duration
-      const v = env[Math.max(0, Math.min(env.length - 1, Math.floor(t * 10)))] ?? 0
+      const r = resolveAudio(probe, (i / n) * it.duration, src)
+      const env = r?.asset.analysis?.envelope
+      const v = env?.length ? env[Math.max(0, Math.min(env.length - 1, Math.floor(r!.time * 10)))] ?? 0 : 0
       const x = (i / n) * width
       d += `M${x.toFixed(1)} ${(20 - v * 17).toFixed(1)}V${(20 + v * 17).toFixed(1)}`
     }

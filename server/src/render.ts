@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, FlashItem, Position, SfxItem, TextItem, Timeline } from "../../shared/types.ts";
-import { type Ctx, mainTrack, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
+import { type Ctx, fileBoundaries, mainTrack, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
+import { angleClips } from "./angles.ts";
 import { run } from "./ffmpeg.ts";
 import { sfxPath } from "./sfx.ts";
 import { assetPath, DIRS, id } from "./store.ts";
@@ -133,7 +134,14 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
   let input = 0;
 
   const v1 = mainTrack(tl);
-  const clips = v1.items.filter((i): i is ClipItem => i.type === "clip").sort((a, b) => a.start - b.start);
+  // a multicam clip that crosses the point where a camera's file ends (or another starts) renders as pieces,
+  // so each piece reads from the right file
+  const clips = v1.items.filter((i): i is ClipItem => i.type === "clip").sort((a, b) => a.start - b.start).flatMap((c) => {
+    const cuts = fileBoundaries(c, c.srcIn, c.srcIn + c.duration, ctx);
+    if (!cuts.length) return [c];
+    const edges = [c.srcIn, ...cuts, c.srcIn + c.duration];
+    return edges.slice(0, -1).map((e, k) => ({ ...c, srcIn: e, start: c.start + (e - c.srcIn), duration: edges[k + 1] - e }));
+  });
   const total = timelineDuration(tl);
   let cursor = 0;
   const gap = (d: number) => {
@@ -169,7 +177,7 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
     const z = Math.max(1, c.zoom || 1);
     const zw = Math.round((W * z) / 2) * 2, zh = Math.round((H * z) / 2) * 2;
     const g = c.multicamId ? ctx.multicams.find((m) => m.id === c.multicamId) : undefined;
-    const fix = g?.angles.find((a) => a.assetId === r.asset.id)?.color;
+    const fix = g?.angles.find((a) => angleClips(a).some((x) => x.assetId === r.asset.id))?.color;
     filters.push(
       `[${input}:v]scale=${zw}:${zh}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${FPS},setsar=1` +
       (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p" +

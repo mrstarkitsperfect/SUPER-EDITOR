@@ -1,6 +1,6 @@
 // Client-side timeline helpers (mirror of the server engine where the UI needs it).
 import type {
-  ClipItem, ColorFix, MediaAsset, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
+  AngleClip, ClipItem, ColorFix, MediaAsset, MulticamAngle, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
 } from '../../shared/types'
 
 export interface Sources { media: MediaAsset[]; multicams: MulticamGroup[] }
@@ -77,6 +77,34 @@ export function deleteItems(tl: Timeline, ids: Set<string>) {
 }
 
 /** Resolve a clip at timeline time t to the picture: (asset, time inside file, camera color fix). */
+/** Every file of a multicam angle (a camera can hold several: split files, or restarted later). */
+export const angleClips = (a: MulticamAngle): AngleClip[] => [{ assetId: a.assetId, offset: a.offset }, ...(a.more ?? [])]
+export const flatClips = (g: MulticamGroup) => g.angles.flatMap((a, angle) => angleClips(a).map((c) => ({ ...c, angle })))
+
+/** The file of angle `a` rolling at group time t, with the time inside it. */
+export function clipAt(a: MulticamAngle | undefined, t: number, media: MediaAsset[]): { asset: MediaAsset; time: number; offset: number } | null {
+  if (!a) return null
+  for (const c of angleClips(a)) {
+    const asset = media.find((m) => m.id === c.assetId)
+    if (asset && t >= c.offset - 0.02 && t < c.offset + asset.duration) return { asset, time: Math.max(0, t - c.offset), offset: c.offset }
+  }
+  return null
+}
+
+const isCam = (m?: MediaAsset) => !!m && m.hasVideo !== false
+
+/** The main camera: set by the user, else the camera that covers the most of the shoot. */
+export function mainAngleOf(g: MulticamGroup, media: MediaAsset[]): number {
+  if (typeof g.mainAngle === 'number' && g.angles[g.mainAngle]) return g.mainAngle
+  let best = 0, bv = -1
+  g.angles.forEach((a, i) => {
+    if (!isCam(media.find((m) => m.id === a.assetId))) return
+    const c = angleClips(a).reduce((s, x) => s + (media.find((m) => m.id === x.assetId)?.duration ?? 0), 0)
+    if (c > bv) { bv = c; best = i }
+  })
+  return best
+}
+
 export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: MediaAsset; time: number; color?: ColorFix } | null {
   const srcT = clip.srcIn + (t - clip.start)
   if (clip.assetId) {
@@ -85,12 +113,11 @@ export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: M
   }
   const g = src.multicams.find((m) => m.id === clip.multicamId)
   if (!g) return null
-  // audio-only angles have no picture: fall back to the first camera
-  const order = [clip.angle ?? 0, ...g.angles.map((_, i) => i)]
-  for (const i of order) {
-    const ang = g.angles[i]
-    const asset = ang && src.media.find((m) => m.id === ang.assetId)
-    if (asset && asset.hasVideo !== false) return { asset, time: srcT - ang.offset, color: ang.color }
+  // the chosen camera if it's rolling, else the main camera, else any camera that is
+  const main = mainAngleOf(g, src.media)
+  for (const i of [clip.angle ?? main, main, ...g.angles.keys()]) {
+    const at = clipAt(g.angles[i], srcT, src.media)
+    if (at && isCam(at.asset)) return { asset: at.asset, time: at.time, color: g.angles[i].color }
   }
   return null
 }
@@ -104,10 +131,13 @@ export function resolveAudio(clip: ClipItem, t: number, src: Sources): { asset: 
   }
   const g = src.multicams.find((m) => m.id === clip.multicamId)
   if (!g) return null
-  if (typeof g.mainAudio !== 'number' || !g.angles[g.mainAudio]) return resolveClip(clip, t, src)
-  const ang = g.angles[g.mainAudio]
-  const asset = src.media.find((m) => m.id === ang.assetId)
-  return asset ? { asset, time: srcT - ang.offset } : null
+  const order = typeof g.mainAudio === 'number' && g.angles[g.mainAudio] ? [g.mainAudio] : []
+  order.push(clip.angle ?? mainAngleOf(g, src.media), ...(g.audioScores ?? []).map((x) => x.angle), ...g.angles.keys())
+  for (const i of order) {
+    const at = clipAt(g.angles[i], srcT, src.media)
+    if (at?.asset.hasAudio) return { asset: at.asset, time: at.time }
+  }
+  return null
 }
 
 /** Value shown by a counter text at time t. */

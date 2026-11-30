@@ -1,9 +1,10 @@
 // Full-length podcast editing: keep the conversation, trim only the dead air where the
 // recording starts and stops, and cut cameras to whoever is talking.
 import { z } from "zod";
-import type { ClipItem, MediaAsset, MulticamGroup, PlanParams, Range, TimelineItem } from "../../shared/types.ts";
+import type { ClipItem, MediaAsset, MulticamAngle, MulticamGroup, PlanParams, Range, TimelineItem } from "../../shared/types.ts";
 import { aiEnabled, askStructured } from "./ai.ts";
 import { type Ctx, mainTrack, ripple, sourceTranscript } from "./engine.ts";
+import { angleClips, clipAt } from "./angles.ts";
 import { id } from "./store.ts";
 
 const HZ = 10; // analysis envelopes are 10 samples / second
@@ -34,6 +35,18 @@ function voiceCurve(asset: MediaAsset | undefined, offset: number, from: number,
   return out;
 }
 
+/** Voice curve of a whole angle: every file it holds, each at its own place in the group. */
+function angleVoice(a: MulticamAngle | undefined, media: MediaAsset[], from: number, to: number): Float32Array | null {
+  if (!a) return null;
+  let out: Float32Array | null = null;
+  for (const c of angleClips(a)) {
+    const v = voiceCurve(media.find((m) => m.id === c.assetId), c.offset, from, to);
+    if (!v) continue;
+    if (!out) out = v; else for (let i = 0; i < out.length; i++) out[i] = Math.max(out[i], v[i]);
+  }
+  return out;
+}
+
 function smooth(x: Float32Array, w: number) {
   const out = new Float32Array(x.length);
   let s = 0;
@@ -49,6 +62,7 @@ function smooth(x: Float32Array, w: number) {
 
 /** Which angle's audio is the best single source for the whole show. */
 export function bestMainAudio(g: MulticamGroup, media: MediaAsset[]): number {
+  if (g.audioScores?.length) return g.audioScores[0].angle;
   const audioOnly = g.angles.findIndex((a) => { const m = media.find((x) => x.id === a.assetId); return m && !isVideo(m) && m.hasAudio; });
   if (audioOnly >= 0) return audioOnly;
   let best = 0, bestScore = -1;
@@ -72,7 +86,7 @@ function talkCurve(clip: ClipItem, ctx: Ctx, from: number, to: number): Float32A
     const g = ctx.multicams.find((m) => m.id === clip.multicamId);
     if (g) {
       const angles = typeof g.mainAudio === "number" ? [g.angles[g.mainAudio]] : g.angles;
-      for (const a of angles) if (a) add(voiceCurve(ctx.media.find((m) => m.id === a.assetId), a.offset, from, to));
+      for (const a of angles) add(angleVoice(a, ctx.media, from, to));
     }
   }
   return smooth(out, 4);
@@ -167,7 +181,10 @@ export function switchCameras(g: MulticamGroup, ranges: Range[], ctx: Ctx, o = {
   for (const r of ranges) {
     const curves = speakers.map((c) => {
       const src = g.angles[c.a.voiceFrom ?? c.i] ?? c.a;
-      return smooth(voiceCurve(ctx.media.find((m) => m.id === src.assetId), src.offset, r.start, r.end) ?? new Float32Array(Math.ceil((r.end - r.start) * HZ)), 6);
+      const v = smooth(angleVoice(src, ctx.media, r.start, r.end) ?? new Float32Array(Math.ceil((r.end - r.start) * HZ)), 6);
+      // a camera that isn't rolling can't be cut to
+      for (let k = 0; k < v.length; k++) { const at = clipAt(c.a, r.start + k / HZ, ctx.media); if (!at || !isVideo(at.asset)) v[k] = 0; }
+      return v;
     });
     const n = Math.max(1, Math.ceil((r.end - r.start) * HZ));
     // who holds the floor at each tick: a speaker index, "both" (crosstalk) or none

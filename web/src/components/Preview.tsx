@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
 import type { SfxInfo } from '../api'
-import { aspectRatio, counterText, duration, itemAt, resolveAudio, resolveClip, type Sources } from '../timeline'
+import { angleClips, aspectRatio, counterText, duration, flatClips, itemAt, resolveAudio, resolveClip, type Sources } from '../timeline'
 
 interface Props {
   timeline: Timeline
@@ -200,14 +200,14 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     for (const it of v1?.items ?? []) {
       if (it.type !== 'clip') continue
       if (it.assetId) ids.add(it.assetId)
-      else sources.multicams.find((g) => g.id === it.multicamId)?.angles.forEach((a) => ids.add(a.assetId))
+      else { const g = sources.multicams.find((x) => x.id === it.multicamId); if (g) flatClips(g).forEach((c) => ids.add(c.assetId)) }
     }
     for (const it of audioItems) ids.add(it.assetId)
     return sources.media.filter((m) => ids.has(m.id))
   }, [v1, sources, audioItems])
   const colorFixes = useMemo(() => {
     const out = new Map<string, ColorFix>()
-    for (const g of sources.multicams) for (const a of g.angles) if (a.color) out.set(a.assetId, a.color)
+    for (const g of sources.multicams) for (const a of g.angles) if (a.color) for (const c of angleClips(a)) out.set(c.assetId, a.color)
     return [...out.entries()]
   }, [sources])
 
