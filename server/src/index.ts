@@ -4,14 +4,14 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { MediaAsset, Preset, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
+import type { MediaAsset, Preset, Region, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
-import { appendSource, buildCaptionCues, emptyTimeline } from "./engine.ts";
-import { analyze, probe, run, thumbnail } from "./ffmpeg.ts";
+import { appendSource, buildCaptionCues, emptyTimeline, resolveSource } from "./engine.ts";
+import { analyze, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
 import { createMulticam } from "./multicam.ts";
 import { runPrompt } from "./planner.ts";
-import { renderTimeline } from "./render.ts";
+import { frameSize, renderTimeline } from "./render.ts";
 import { ensureSfx } from "./sfx.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
 import { DATA_DIR, db, DIRS, assetPath, getJob, id, save, startJob, urlFor } from "./store.ts";
@@ -257,12 +257,19 @@ app.post("/api/timeline/captions", wrap((req, res) => {
 }));
 
 app.post("/api/prompt", wrap((req, res) => {
-  const body = req.body as { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds?: string[]; playhead?: number };
+  const body = req.body as { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds?: string[]; playhead?: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] };
   if (!body.prompt?.trim()) throw new Error("Describe your editing idea first");
+  const tl = body.timeline ?? db.timeline!;
+  const selected = body.selectedItemIds ?? [];
   const job = startJob("prompt", async (u) => {
+    let frame: { jpeg: Buffer; time: number } | undefined;
+    if (aiEnabled()) {
+      u(0.05, "Looking at the frame");
+      frame = await frameAt(tl, selected, body.playhead ?? 0).catch(() => undefined);
+    }
     u(0.1, aiEnabled() ? "Claude is planning the edit" : "Applying rules");
     const result = await runPrompt(
-      { prompt: body.prompt, timeline: body.timeline ?? db.timeline!, presets: db.presets, presetId: body.presetId, selectedItemIds: body.selectedItemIds ?? [], playhead: body.playhead ?? 0 },
+      { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame },
       ctx(),
     );
     db.timeline = result.timeline;
@@ -271,6 +278,22 @@ app.post("/api/prompt", wrap((req, res) => {
   });
   res.json({ jobId: job.id });
 }));
+
+/** JPEG of what V1 shows at the playhead, or in the middle of the selected item. */
+async function frameAt(tl: Timeline, selectedIds: string[], playhead: number) {
+  const sel = tl.tracks.flatMap((t) => t.items).find((i) => selectedIds.includes(i.id));
+  const time = sel ? sel.start + sel.duration / 2 : playhead;
+  const v1 = tl.tracks.find((t) => t.id === "V1");
+  const clip = v1?.items.find((i) => i.type === "clip" && time >= i.start && time < i.start + i.duration);
+  if (!clip || clip.type !== "clip") return undefined;
+  const r = resolveSource(clip, clip.srcIn + (time - clip.start), ctx());
+  if (!r || r.time < 0) return undefined;
+  // frame exactly as the output shows it (aspect crop + zoom), so boxes Claude returns line up with the preview
+  const [W, H] = frameSize(tl.aspect, 720);
+  const z = Math.max(1, clip.zoom || 1);
+  const vf = `scale=${Math.round((W * z) / 2) * 2}:${Math.round((H * z) / 2) * 2}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
+  return { jpeg: await frameJpeg(assetPath(r.asset), r.time, 0, vf), time };
+}
 
 // ---------- clips ----------
 app.post("/api/clips", wrap((req, res) => {

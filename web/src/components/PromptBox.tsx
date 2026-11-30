@@ -9,6 +9,10 @@ interface Props {
   result: { explanation: string[]; usedAI: boolean } | null
   onSubmit: (prompt: string, presetId?: string) => void
   onAttach: (files: File[]) => void
+  drawing: boolean
+  regionCount: number
+  onToggleDraw: () => void
+  onClearRegions: () => void
 }
 
 const EXAMPLES = [
@@ -16,9 +20,10 @@ const EXAMPLES = [
   'Vertical for TikTok with bold captions, under 60 seconds',
   'Top left, drop down "#1", "#2"... every time I mention the tip number, slide up at the end of that clip, put them on V6, ding on each',
   'Add a counter from day 0 to 100, exponential, top center, flash white at 100 with a louder ding',
+  'Add a light sweep across these 4 gems one by one, starting from the bottom one',
 ]
 
-export function PromptBox({ presets, selectedCount, busy, aiOn, result, onSubmit, onAttach }: Props) {
+export function PromptBox({ presets, selectedCount, busy, aiOn, result, onSubmit, onAttach, drawing, regionCount, onToggleDraw, onClearRegions }: Props) {
   const [text, setText] = useState('')
   const [presetId, setPresetId] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
@@ -44,12 +49,16 @@ export function PromptBox({ presets, selectedCount, busy, aiOn, result, onSubmit
         />
         <div className="prompt-bar">
           <button className="icon" title="Add footage" onClick={() => fileRef.current?.click()}>📎</button>
+          <button className={`icon region-btn ${drawing ? 'on' : ''}`} title="Draw boxes on the preview to point at things (e.g. which objects get a light sweep)" onClick={onToggleDraw}>
+            <svg viewBox="0 0 20 20" width="16" height="16"><path d="M5 2v13h13M2 5h13v13" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
+          </button>
+          {regionCount > 0 && <button className="chip" onClick={onClearRegions} title="Clear boxes">{regionCount} box{regionCount > 1 ? 'es' : ''} ✕</button>}
           <input ref={fileRef} type="file" accept="video/*" multiple hidden onChange={(e) => { onAttach([...(e.target.files ?? [])]); e.target.value = '' }} />
           <select className="chip" value={presetId} onChange={(e) => setPresetId(e.target.value)} title="Style preset to use">
             <option value="">No preset</option>
             {presets.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.creator}</option>)}
           </select>
-          <span className="chip muted">{selectedCount ? `${selectedCount} item${selectedCount > 1 ? 's' : ''} selected` : 'No clips selected'}</span>
+          <span className={`chip ${selectedCount ? '' : 'muted'}`}>{selectedCount ? `${selectedCount} clip${selectedCount > 1 ? 's' : ''} selected` : 'No clips selected'}</span>
           {!aiOn && <span className="chip warn" title="Set ANTHROPIC_API_KEY on the server for full natural-language editing">Rules mode</span>}
           <span className="spacer" />
           {busy && <span className="busy">{busy}</span>}

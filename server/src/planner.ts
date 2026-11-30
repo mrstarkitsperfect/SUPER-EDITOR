@@ -1,7 +1,7 @@
 // Prompt box: turn a plain-English editing request into timeline operations.
 import { z } from "zod";
 import type {
-  Aspect, EditResult, PlanParams, Position, Preset, TextAnim, Timeline, TimelineItem,
+  Aspect, EditResult, PlanParams, Position, Preset, Region, TextAnim, Timeline, TimelineItem,
 } from "../../shared/types.ts";
 import { aiEnabled, askStructured } from "./ai.ts";
 import {
@@ -15,7 +15,7 @@ const POSITIONS = ["top-left", "top-center", "top-right", "center-left", "center
 const ANIMS = ["none", "fade", "drop-down", "slide-up", "pop", "slide-left"] as const;
 
 const Op = z.object({
-  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "remove_items", "set_aspect", "set_captions"]),
+  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "add_effect", "remove_items", "set_aspect", "set_captions"]),
   // apply_style
   presetId: z.string().nullable().describe("apply_style: preset to start from, or null for the timeline's current settings"),
   targetShotLength: z.number().nullable(),
@@ -39,6 +39,14 @@ const Op = z.object({
   animIn: z.enum(ANIMS).nullable(),
   animOut: z.enum(ANIMS).nullable(),
   counter: z.object({ from: z.number(), to: z.number(), easing: z.enum(["linear", "exponential", "ease-out"]) }).nullable(),
+  layout: z.enum(["inline", "stacked"]).nullable().describe("stacked = small label above a big number, e.g. DAY over 44"),
+  // add_effect
+  effect: z.enum(["light-sweep", "glow", "spotlight", "shake"]).nullable(),
+  regions: z.array(z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number(), label: z.string() })).nullable()
+    .describe("Boxes in the frame, normalized 0..1 (x,y = top-left). In the order the effect should visit them."),
+  sequential: z.boolean().nullable().describe("true = visit regions one after another across the duration"),
+  effectColor: z.string().nullable(),
+  intensity: z.number().nullable().describe("0..1"),
   // add_flash
   flashColor: z.string().nullable(),
   // add_sfx
@@ -61,6 +69,12 @@ export interface PromptInput {
   presetId?: string;
   selectedItemIds: string[];
   playhead: number;
+  /** Boxes the user drew on the preview (normalized). */
+  regions?: Region[];
+  /** Earlier requests in this session, oldest first, for follow-ups like "and add a ding". */
+  history?: { prompt: string; explanation: string[] }[];
+  /** JPEG of the frame under the playhead (or the selected clip), so Claude can see what's on screen. */
+  frame?: { jpeg: Buffer; time: number };
 }
 
 export async function runPrompt(input: PromptInput, ctx: Ctx): Promise<EditResult> {
@@ -100,6 +114,7 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
     selectedItemIds: input.selectedItemIds,
   };
   const presets = input.presets.map((p) => ({ id: p.id, name: p.name, videoType: p.videoType, creator: p.creator, summary: p.profile.summary }));
+  const selectedClips = tl.tracks.flatMap((t) => t.items.filter((i) => input.selectedItemIds.includes(i.id)).map((i) => ({ track: t.id, id: i.id, type: i.type, start: i.start, end: i.start + i.duration })));
   const transcript = words.length
     ? words.map((w) => `[${w.start.toFixed(2)}] ${w.text}`).join("\n")
     : "(no transcript available: the footage has not been transcribed)";
@@ -115,13 +130,30 @@ Operations (fill only the fields an op uses; every other field null):
 - add_text: animated text overlay. animIn/animOut: drop-down, slide-up, pop, fade, slide-left, none. Counters: text contains {n} and counter {from,to,easing}.
 - add_flash: full-frame flash (default white, ~0.25s).
 - add_sfx: sound effect. Library: ${sfxIds.join(", ")}. Use big-ding or volume>=1.6 for "louder".
+- add_effect: visual effect on V2+ (default V4). effect: light-sweep (a shine passing across each region), glow (pulsing outline around regions), spotlight (darken everything outside the regions), shake (camera shake, no regions needed). Locate the objects the user names in the attached frame and give their boxes as regions (normalized 0..1, x,y = top-left corner, generous padding), in the order requested ("starting from the bottom" = sort bottom to top). sequential=true when they say "one by one".
 - remove_items: delete items by id.
 - set_aspect / set_captions.
 
-Timing: use the transcript word timestamps (timeline seconds) to place items "when I say/mention X". "Until the end of the clip it's mentioned in" means until the end of the V1 clip that contains that moment. If no timing is given, start at the playhead. Keep explanations short and concrete.`,
-    content: `Request: ${input.prompt}
+Text layout: use layout "stacked" for counters with a label (DAY 0 to 100 shows a small "DAY" above a big number).
 
-${input.presetId ? `The user picked preset ${input.presetId} in the preset menu.\n` : ""}Timeline:
+Selection: if the user has items selected ("1 clip selected"), a request without other timing applies to the selected item's time range (start to end).
+Follow-ups: the earlier requests are listed; "and add…", "make it louder", "move it" refer to what the last request created.
+
+Timing: use the transcript word timestamps (timeline seconds) to place items "when I say/mention X". "Until the end of the clip it's mentioned in" means until the end of the V1 clip that contains that moment. If no timing is given, start at the playhead. Keep explanations short and concrete.`,
+    content: [
+      ...(input.frame && input.frame.jpeg.length > 1000
+        ? [
+          { type: "text" as const, text: `Current frame (timeline ${input.frame.time.toFixed(2)}s):` },
+          { type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: input.frame.jpeg.toString("base64") } },
+        ]
+        : []),
+      {
+        type: "text" as const,
+        text: `${(input.history ?? []).length ? `Earlier requests:\n${input.history!.map((h, i) => `${i + 1}. "${h.prompt}" -> ${h.explanation.join(" ")}`).join("\n")}\n\n` : ""}Request: ${input.prompt}
+
+${input.presetId ? `The user picked preset ${input.presetId} in the preset menu.\n` : ""}${input.regions?.length ? `The user drew these boxes on the frame (use them as the regions): ${JSON.stringify(input.regions)}\n` : ""}Selected items: ${JSON.stringify(selectedClips)}
+
+Timeline:
 ${JSON.stringify(summary)}
 
 Presets:
@@ -129,6 +161,8 @@ ${JSON.stringify(presets)}
 
 Transcript (timeline time):
 ${transcript}`,
+      },
+    ],
   });
 }
 
@@ -163,6 +197,19 @@ function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): strin
           color: op.textColor ?? "#ffffff", bold: true,
           animIn: (op.animIn ?? "pop") as TextAnim, animOut: (op.animOut ?? "fade") as TextAnim,
           ...(op.counter ? { counter: op.counter } : {}),
+          ...(op.layout ? { layout: op.layout } : {}),
+        });
+        break;
+      }
+      case "add_effect": {
+        const track = ensureTrack(tl, op.track ?? "V4");
+        const sel = selectedRange(tl, input.selectedItemIds);
+        track.items.push({
+          id: id("it"), type: "effect", effect: op.effect ?? "light-sweep",
+          start: op.start ?? sel?.start ?? input.playhead,
+          duration: Math.max(0.3, op.duration ?? (sel ? sel.end - sel.start : 2)),
+          regions: (op.regions?.length ? op.regions : input.regions ?? []).map(clampRegion),
+          sequential: op.sequential ?? true, color: op.effectColor ?? "#ffffff", intensity: op.intensity ?? 0.8,
         });
         break;
       }
@@ -193,6 +240,17 @@ function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): strin
   }
   for (const t of tl.tracks) t.items.sort((a, b) => a.start - b.start);
   return notes;
+}
+
+const c01 = (v: number) => Math.max(0, Math.min(1, v));
+function clampRegion(r: Region): Region {
+  const x = c01(r.x), y = c01(r.y);
+  return { x, y, w: Math.max(0.01, Math.min(1 - x, r.w)), h: Math.max(0.01, Math.min(1 - y, r.h)), ...(r.label ? { label: r.label } : {}) };
+}
+function selectedRange(tl: Timeline, ids: string[]) {
+  const items = tl.tracks.flatMap((t) => t.items).filter((i) => ids.includes(i.id));
+  if (!items.length) return null;
+  return { start: Math.min(...items.map((i) => i.start)), end: Math.max(...items.map((i) => i.start + i.duration)) };
 }
 
 function currentParams(tl: Timeline): PlanParams {
@@ -245,16 +303,18 @@ function heuristic(input: PromptInput, tl: Timeline, ctx: Ctx): EditResult {
   const quoted = input.prompt.match(/["“']([^"”']+)["”']/)?.[1];
   const sound = /louder ding|big ding/.test(p) ? "big-ding" : sfxIds.find((s) => p.includes(s.replace("-", " ")));
   const atSec = p.match(/at (\d+(?:\.\d+)?)\s*s/);
-  const at = atSec ? Number(atSec[1]) : input.playhead;
+  const sel = selectedRange(tl, input.selectedItemIds);
+  const at = atSec ? Number(atSec[1]) : sel?.start ?? input.playhead;
+  const span = sel ? Math.max(1, sel.end - sel.start) : 4;
 
   const counter = p.match(/from (?:day )?(\d+) to (\d+)/);
   if (counter) {
     const t = ensureTrack(tl, trackName?.startsWith("V") ? trackName : "V2");
     const label = /day/.test(p) ? "DAY {n}" : "{n}";
-    t.items.push({ id: id("it"), type: "text", start: at, duration: 4, text: label, position: /top/.test(p) ? "top-center" : "center", size: 12, color: "#ffffff", bold: true, animIn: "drop-down", animOut: "fade", counter: { from: Number(counter[1]), to: Number(counter[2]), easing: /expon/.test(p) ? "exponential" : "linear" } });
+    t.items.push({ id: id("it"), type: "text", start: at, duration: span, text: label, position: /top/.test(p) ? "top-center" : "center", size: 12, color: "#ffffff", bold: true, animIn: "drop-down", animOut: "fade", layout: label.includes("DAY") ? "stacked" : "inline", counter: { from: Number(counter[1]), to: Number(counter[2]), easing: /expon/.test(p) ? "exponential" : "linear" } });
     explanation.push(`Added a ${counter[1]} → ${counter[2]} counter at ${at.toFixed(1)}s.`);
     if (/flash/.test(p)) {
-      ensureTrack(tl, "V3").items.push({ id: id("it"), type: "flash", start: at + 4, duration: 0.25, color: "#ffffff" });
+      ensureTrack(tl, "V3").items.push({ id: id("it"), type: "flash", start: at + span - 0.6, duration: 0.25, color: "#ffffff" });
       explanation.push("Added a white flash when it hits the end.");
     }
   } else if (quoted) {
@@ -266,9 +326,21 @@ function heuristic(input: PromptInput, tl: Timeline, ctx: Ctx): EditResult {
     ensureTrack(tl, "V3").items.push({ id: id("it"), type: "flash", start: at, duration: 0.25, color: "#ffffff" });
     explanation.push(`Added a white flash at ${at.toFixed(1)}s.`);
   }
+  const fx = /light sweep|shine|sweep/.test(p) ? "light-sweep" : /glow|outline|highlight/.test(p) ? "glow" : /spotlight/.test(p) ? "spotlight" : /shake/.test(p) ? "shake" : null;
+  if (fx) {
+    const regions = (input.regions ?? []).map(clampRegion);
+    if (/from the bottom|bottom (one )?first/.test(p)) regions.sort((a, b) => b.y + b.h - (a.y + a.h));
+    ensureTrack(tl, trackName?.startsWith("V") ? trackName : "V4").items.push({
+      id: id("it"), type: "effect", effect: fx, start: at, duration: sel ? span : 2, regions,
+      sequential: true, color: "#ffffff", intensity: 0.8,
+    });
+    explanation.push(fx === "shake" ? `Added a camera shake at ${at.toFixed(1)}s.`
+      : regions.length ? `Added a ${fx} across ${regions.length} region${regions.length > 1 ? "s" : ""}${regions.length > 1 ? ", one by one" : ""}.`
+        : `Added a ${fx} over the whole frame. Draw boxes with the region tool (or turn on AI) to target specific objects.`);
+  }
   if (sound) {
     const t = ensureTrack(tl, trackName?.startsWith("A") ? trackName : "A2");
-    t.items.push({ id: id("it"), type: "sfx", start: counter ? at + 4 : at, duration: sfxDuration(sound), sound, volume: /loud/.test(p) ? 1.7 : 1 } as TimelineItem);
+    t.items.push({ id: id("it"), type: "sfx", start: counter ? at + span - 0.6 : at, duration: sfxDuration(sound), sound, volume: /loud/.test(p) ? 1.7 : 1 } as TimelineItem);
     explanation.push(`Added a ${sound} sound effect on ${t.id}.`);
   }
 

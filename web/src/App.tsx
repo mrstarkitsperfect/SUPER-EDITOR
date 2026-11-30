@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClipItem, ClipSuggestion, EditResult, Timeline } from '../../shared/types'
+import type { ClipItem, ClipSuggestion, EditResult, Region, Timeline } from '../../shared/types'
 import { api, waitJob, type AppState } from './api'
 import { Inspector } from './components/Inspector'
 import { MediaBin } from './components/MediaBin'
@@ -30,6 +30,9 @@ export default function App() {
   const [exporting, setExporting] = useState<string | null>(null)
   const [exported, setExported] = useState<{ url: string; name: string } | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [drawing, setDrawing] = useState(false)
+  const [regions, setRegions] = useState<Region[]>([])
+  const [history, setHistory] = useState<{ prompt: string; explanation: string[] }[]>([])
   const readyPosts = useRef<Set<string> | null>(null)
 
   const notify = useCallback((msg: string, kind: Toast['kind'] = 'info') => {
@@ -186,10 +189,13 @@ export default function App() {
     setPromptBusy('Sending')
     setPromptResult(null)
     try {
-      const { jobId } = await api.prompt({ prompt, timeline: tl, presetId, selectedItemIds: selected, playhead })
+      const { jobId } = await api.prompt({ prompt, timeline: tl, presetId, selectedItemIds: selected, playhead, regions, history })
       const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
       replaceTimeline(r.timeline)
       setPromptResult(r)
+      setHistory((h) => [...h.slice(-5), { prompt, explanation: r.explanation }])
+      setRegions([])
+      setDrawing(false)
     } catch (e) {
       notify((e as Error).message, 'error')
     } finally {
@@ -289,7 +295,7 @@ export default function App() {
             onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
           />
           <section className="center">
-            <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} />
+            <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />
             <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
               <button className="play" onClick={() => setPlaying((p) => !p)} title="Play/pause (Space)">{playing ? '❚❚' : '▶'}</button>
@@ -304,6 +310,10 @@ export default function App() {
               result={promptResult}
               onSubmit={runPrompt}
               onAttach={upload}
+              drawing={drawing}
+              regionCount={regions.length}
+              onToggleDraw={() => { setPlaying(false); setDrawing((d) => !d) }}
+              onClearRegions={() => setRegions([])}
             />
           </section>
           <Inspector timeline={tl} selected={selected} multicams={state.multicams} sfx={state.sfx} onChange={change} />

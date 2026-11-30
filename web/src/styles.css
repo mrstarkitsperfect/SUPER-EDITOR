@@ -286,3 +286,18 @@ input.big { width: 100%; font-size: 15px; padding: 11px 13px; margin-bottom: 12p
   .styles, .clips, .schedule { grid-template-columns: 1fr; }
   .clip-player, .clips .card, .clip-list { grid-column: 1; grid-row: auto; position: static; }
 }
+
+/* effects + region tool */
+.fx-box { position: absolute; pointer-events: none; }
+.fx-box.sweep { overflow: hidden; border-radius: 4px; }
+.fx-shine { position: absolute; top: -20%; bottom: -20%; width: 28%; transform: skewX(-24deg); background: linear-gradient(90deg, transparent, rgba(255,255,255,.95), transparent); mix-blend-mode: screen; }
+.fx-box.glow { border: 3px solid; border-radius: 6px; }
+.fx-box.spot { border-radius: 6px; }
+.overlay-text .stacked { display: inline-flex; flex-direction: column; align-items: center; line-height: .95; }
+.overlay-text .stacked small { font-size: .36em; letter-spacing: .04em; }
+.region-layer { position: absolute; inset: 0; z-index: 3; }
+.region-layer.drawing { cursor: crosshair; background: rgba(198,255,61,.04); outline: 2px dashed rgba(198,255,61,.6); outline-offset: -2px; }
+.region { position: absolute; border: 2px solid var(--accent); background: rgba(198,255,61,.12); border-radius: 4px; pointer-events: none; }
+.region span { position: absolute; left: -2px; top: -18px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; }
+.region-btn.on { color: var(--accent); background: rgba(198,255,61,.12); }
+.tl-item.effect { background: linear-gradient(180deg, #2f7cf6, #1d55b5); }

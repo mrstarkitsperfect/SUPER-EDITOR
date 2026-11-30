@@ -1,4 +1,4 @@
-import type { MulticamGroup, Position, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
+import type { EffectKind, MulticamGroup, Position, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
 import type { SfxInfo } from '../api'
 import { findItem } from '../timeline'
 
@@ -74,7 +74,7 @@ export function Inspector({ timeline, selected, multicams, sfx, onChange }: Prop
 
   return (
     <aside className="inspector">
-      <h3>{item.type === 'clip' ? 'Clip' : item.type === 'text' ? (item.type === 'text' && item.counter ? 'Counter' : 'Text') : item.type === 'flash' ? 'Flash' : 'Sound effect'}</h3>
+      <h3>{item.type === 'clip' ? 'Clip' : item.type === 'text' ? (item.counter ? 'Counter' : 'Text') : item.type === 'flash' ? 'Flash' : item.type === 'effect' ? 'Effect' : 'Sound effect'}</h3>
       <div className="two">
         <Num label="Start" value={item.start} onChange={(v) => edit((it) => { it.start = Math.max(0, v) })} />
         <Num label="Length" value={item.duration} min={0.1} onChange={(v) => edit((it) => { it.duration = Math.max(0.1, v) })} />
@@ -122,6 +122,12 @@ export function Inspector({ timeline, selected, multicams, sfx, onChange }: Prop
             <span>Animated counter</span>
           </label>
           {item.counter && (
+            <label className="field check">
+              <input type="checkbox" checked={item.layout === 'stacked'} onChange={(e) => edit((it) => { if (it.type === 'text') it.layout = e.target.checked ? 'stacked' : 'inline' })} />
+              <span>Small label above the number</span>
+            </label>
+          )}
+          {item.counter && (
             <div className="three">
               <Num label="From" value={item.counter.from} step={1} onChange={(v) => edit((it) => { if (it.type === 'text' && it.counter) it.counter.from = v })} />
               <Num label="To" value={item.counter.to} step={1} onChange={(v) => edit((it) => { if (it.type === 'text' && it.counter) it.counter.to = v })} />
@@ -131,6 +137,26 @@ export function Inspector({ timeline, selected, multicams, sfx, onChange }: Prop
                 </select>
               </label>
             </div>
+          )}
+        </>
+      )}
+      {item.type === 'effect' && (
+        <>
+          <label className="field"><span>Effect</span>
+            <select value={item.effect} onChange={(e) => edit((it) => { if (it.type === 'effect') it.effect = e.target.value as EffectKind })}>
+              <option value="light-sweep">Light sweep</option><option value="glow">Glow outline</option><option value="spotlight">Spotlight</option><option value="shake">Camera shake</option>
+            </select>
+          </label>
+          <Slider label="Intensity" value={item.intensity} min={0} max={1} step={0.05} onChange={(v) => edit((it) => { if (it.type === 'effect') it.intensity = v })} />
+          {item.effect !== 'shake' && (
+            <>
+              <label className="field"><span>Color</span><input type="color" value={item.color} onChange={(e) => edit((it) => { if (it.type === 'effect') it.color = e.target.value })} /></label>
+              <label className="field check">
+                <input type="checkbox" checked={item.sequential} onChange={(e) => edit((it) => { if (it.type === 'effect') it.sequential = e.target.checked })} />
+                <span>One region after another</span>
+              </label>
+              <p className="hint">{item.regions.length ? `${item.regions.length} region${item.regions.length > 1 ? 's' : ''}: ${item.regions.map((r, i) => r.label || `Box ${i + 1}`).join(', ')}` : 'Whole frame. Draw boxes with the region tool and ask again to target objects.'}</p>
+            </>
           )}
         </>
       )}

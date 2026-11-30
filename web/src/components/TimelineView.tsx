@@ -196,6 +196,7 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
                       {it.type === 'clip' && <span className="tl-label">{it.zoom > 1.01 ? '🔍 ' : ''}{clipLabel(it, sources)}</span>}
                       {it.type === 'text' && <span className="tl-label">{it.counter ? '# ' : 'T '}{it.text}</span>}
                       {it.type === 'flash' && <span className="tl-label">Flash</span>}
+                      {it.type === 'effect' && <span className="tl-label">fx {it.effect}{it.regions.length > 1 ? ` ×${it.regions.length}` : ''}</span>}
                       {it.type === 'sfx' && <span className="tl-label">♪ {it.sound}{it.volume > 1.2 ? ' (loud)' : ''}</span>}
                       {it.type === 'clip' && <div className="handle start" onMouseDown={(e) => startDrag(e, tr, it, 'trim-start')} />}
                       <div className="handle end" onMouseDown={(e) => startDrag(e, tr, it, 'trim-end')} />

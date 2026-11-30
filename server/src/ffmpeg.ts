@@ -57,10 +57,10 @@ export async function thumbnail(file: string, out: string, at: number): Promise<
   await run("ffmpeg", ["-y", "-ss", String(Math.max(0, at)), "-i", file, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "4", out]);
 }
 
-export async function frameJpeg(file: string, at: number, width = 512): Promise<Buffer> {
+export async function frameJpeg(file: string, at: number, width = 512, vf?: string): Promise<Buffer> {
   const r = await run("ffmpeg", [
     "-v", "error", "-ss", String(Math.max(0, at)), "-i", file, "-frames:v", "1",
-    "-vf", `scale=${width}:-2`, "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1",
+    "-vf", vf ?? `scale=${width}:-2`, "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1",
   ]);
   return r.stdout;
 }

@@ -131,6 +131,23 @@ export interface TextItem extends ItemBase {
   animOut: TextAnim;
   /** Optional animated counter: text may contain {n}, replaced by the value. */
   counter?: { from: number; to: number; easing: "linear" | "exponential" | "ease-out" };
+  /** "stacked" puts the words in small type above the big number (e.g. DAY / 44). */
+  layout?: "inline" | "stacked";
+}
+
+/** A box in the frame, 0..1 of width / height. */
+export interface Region { x: number; y: number; w: number; h: number; label?: string }
+
+export type EffectKind = "light-sweep" | "glow" | "spotlight" | "shake";
+
+/** A visual effect over the frame, optionally targeting regions (one after another when sequential). */
+export interface EffectItem extends ItemBase {
+  type: "effect";
+  effect: EffectKind;
+  regions: Region[];
+  sequential: boolean;
+  color: string;
+  intensity: number; // 0..1
 }
 
 export interface FlashItem extends ItemBase {
@@ -144,7 +161,7 @@ export interface SfxItem extends ItemBase {
   volume: number; // 0..2
 }
 
-export type TimelineItem = ClipItem | TextItem | FlashItem | SfxItem;
+export type TimelineItem = ClipItem | TextItem | FlashItem | SfxItem | EffectItem;
 
 export interface Track {
   id: string; // "V1", "A2"...

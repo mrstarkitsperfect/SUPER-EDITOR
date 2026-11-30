@@ -1,7 +1,7 @@
 // Export the timeline to MP4 with one ffmpeg filter graph.
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, ClipItem, FlashItem, Position, SfxItem, TextItem, Timeline } from "../../shared/types.ts";
+import type { Aspect, ClipItem, EffectItem, FlashItem, Position, SfxItem, TextItem, Timeline } from "../../shared/types.ts";
 import { type Ctx, mainTrack, resolveSource, timelineDuration } from "./engine.ts";
 import { run } from "./ffmpeg.ts";
 import { sfxPath } from "./sfx.ts";
@@ -41,8 +41,24 @@ const ANIM = 0.35;
 
 function textFilter(it: TextItem, H: number, tmpFiles: string[]): string {
   if (!FONT) return "";
+  if (it.layout === "stacked" && it.counter && it.text.replace("{n}", "").trim()) {
+    // small label on top, big number underneath (e.g. DAY / 44)
+    const label = it.text.replace("{n}", "").trim();
+    const big = Math.round((H * it.size) / 100);
+    return [
+      textFilterOne({ ...it, counter: undefined, text: label, size: it.size * 0.36 }, H, tmpFiles, 0),
+      textFilterOne({ ...it, text: "{n}" }, H, tmpFiles, Math.round(big * 0.42)),
+    ].join(",");
+  }
+  return textFilterOne(it, H, tmpFiles, 0);
+}
+
+function textFilterOne(it: TextItem, H: number, tmpFiles: string[], yOffset: number): string {
+  if (!FONT) return "";
   const s = it.start, e = it.start + it.duration;
-  const { x, y } = posExpr(it.position);
+  const pe = posExpr(it.position);
+  const x = pe.x;
+  const y = yOffset ? `(${pe.y})+${yOffset}` : pe.y;
   const pin = `min(1,(t-${n(s)})/${ANIM})`;
   const pout = `max(0,(t-${n(e - ANIM)})/${ANIM})`;
   let yExpr = y, xExpr = x, alpha = "1";
@@ -63,7 +79,7 @@ function textFilter(it: TextItem, H: number, tmpFiles: string[]): string {
           : `${p}*${to - from}+${from}`;
     const parts = it.text.replace(/[%\\]/g, "").split("{n}");
     const value = `%{eif\\:${f}\\:d}`;
-    textOpt = `text='${parts.map(esc).join(value)}${parts.length === 1 ? " " + value : ""}':expansion=normal`;
+    textOpt = `text='${parts.map(esc).join(value)}${parts.length === 1 && it.text.trim() ? " " + value : parts.length === 1 ? value : ""}':expansion=normal`;
   } else {
     const file = path.join(DIRS.tmp, `${id("txt")}.txt`);
     fs.writeFileSync(file, it.text);
@@ -139,14 +155,62 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
 
   filters.push(`${segV.map((v, i) => v + segA[i]).join("")}concat=n=${segV.length}:v=1:a=1[base][mainA]`);
 
+  const videoTracks = tl.tracks.filter((t) => t.kind === "video" && t.id !== "V1" && !t.hidden).sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+  const effects = videoTracks.flatMap((t) => t.items.filter((i): i is EffectItem => i.type === "effect"));
+
+  // camera shake: wobble a slightly smaller crop, then scale back up
+  const shakes = effects.filter((e) => e.effect === "shake");
+  let baseLabel = "[base]";
+  if (shakes.length) {
+    const A = Math.round(Math.min(W, H) * 0.02);
+    const on = shakes.map((e) => `between(t,${n(e.start)},${n(e.start + e.duration)})*${(0.4 + e.intensity * 0.6).toFixed(2)}`).join("+");
+    filters.push(`[base]crop=${W - 2 * A}:${H - 2 * A}:'${A}+${A}*sin(t*47)*(${on})':'${A}+${A}*cos(t*39)*(${on})',scale=${W}:${H},setsar=1[shaken]`);
+    baseLabel = "[shaken]";
+  }
+
   // grade
   const col = tl.color;
   const warm = Math.max(-1, Math.min(1, col.warmth)) * 0.12;
-  let chain = `[base]eq=brightness=${col.brightness.toFixed(3)}:contrast=${col.contrast.toFixed(3)}:saturation=${col.saturation.toFixed(3)}`;
+  let chain = `${baseLabel}eq=brightness=${col.brightness.toFixed(3)}:contrast=${col.contrast.toFixed(3)}:saturation=${col.saturation.toFixed(3)}`;
   if (Math.abs(warm) > 0.001) chain += `,colorbalance=rm=${warm.toFixed(3)}:bm=${(-warm).toFixed(3)}`;
 
+  // region effects: light sweeps (overlays), glows and spotlights (boxes)
+  let k = 0;
+  for (const fx of effects) {
+    if (fx.effect === "shake") continue;
+    const regions = fx.regions.length ? fx.regions : [{ x: 0, y: 0, w: 1, h: 1 }];
+    const slot = fx.sequential ? fx.duration / regions.length : fx.duration;
+    regions.forEach((r, i) => {
+      const s0 = fx.start + (fx.sequential ? i * slot : 0);
+      const rx = Math.round(r.x * W), ry = Math.round(r.y * H);
+      const rw = Math.max(8, Math.round(r.w * W)), rh = Math.max(8, Math.round(r.h * H));
+      const en = `enable='between(t,${n(s0)},${n(s0 + slot)})'`;
+      const col = fx.color.replace("#", "0x");
+      if (fx.effect === "light-sweep") {
+        const I = (0.55 + fx.intensity * 0.45).toFixed(2);
+        // a diagonal shine whose centre travels left to right across the box during its slot
+        filters.push(
+          `color=c=white:s=${rw}x${rh}:r=30:d=${n(slot)},format=rgba,` +
+          `geq=r='255':g='255':b='255':a='255*${I}*exp(-pow((X-0.45*Y-(-0.6*W+2.2*W*T/${n(slot)}))/(W*0.09+4),2))',` +
+          `setpts=PTS+${n(s0)}/TB[sw${k}]`,
+        );
+        chain += `[g${k}];[g${k}][sw${k}]overlay=x=${rx}:y=${ry}:eof_action=pass:${en}`;
+        k++;
+      } else if (fx.effect === "glow") {
+        const th = Math.max(3, Math.round(Math.min(W, H) * 0.008));
+        chain += `,drawbox=x=${rx - th}:y=${ry - th}:w=${rw + 2 * th}:h=${rh + 2 * th}:color=${col}@${(0.5 + fx.intensity * 0.45).toFixed(2)}:t=${th}:${en}`;
+        chain += `,drawbox=x=${rx - 3 * th}:y=${ry - 3 * th}:w=${rw + 6 * th}:h=${rh + 6 * th}:color=${col}@0.25:t=${th}:${en}`;
+      } else if (fx.effect === "spotlight") {
+        const a = (0.45 + fx.intensity * 0.35).toFixed(2);
+        chain += `,drawbox=x=0:y=0:w=${W}:h=${ry}:color=black@${a}:t=fill:${en}`;
+        chain += `,drawbox=x=0:y=${ry + rh}:w=${W}:h=${Math.max(0, H - ry - rh)}:color=black@${a}:t=fill:${en}`;
+        chain += `,drawbox=x=0:y=${ry}:w=${rx}:h=${rh}:color=black@${a}:t=fill:${en}`;
+        chain += `,drawbox=x=${rx + rw}:y=${ry}:w=${Math.max(0, W - rx - rw)}:h=${rh}:color=black@${a}:t=fill:${en}`;
+      }
+    });
+  }
+
   // overlays from V2+ (lower tracks first so higher tracks draw on top)
-  const videoTracks = tl.tracks.filter((t) => t.kind === "video" && t.id !== "V1" && !t.hidden).sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
   for (const t of videoTracks) {
     for (const it of t.items) {
       if (it.type === "text") { const f = textFilter(it, H, tmpFiles); if (f) chain += "," + f; }

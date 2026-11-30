@@ -1,5 +1,5 @@
 import type {
-  ClipSuggestion, EditResult, Job, MediaAsset, MulticamGroup, Preset, ScheduledPost, SocialAccount, Timeline,
+  ClipSuggestion, EditResult, Job, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, Timeline,
 } from '../../shared/types'
 
 export interface SfxInfo { id: string; label: string; duration: number; url: string }
@@ -50,7 +50,7 @@ export const api = {
   saveTimeline: (tl: Timeline) => req('PUT', '/api/timeline', tl),
   append: (timeline: Timeline, src: { assetId?: string; multicamId?: string }) => req<Timeline>('POST', '/api/timeline/append', { timeline, ...src }),
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
-  prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number }) => req<{ jobId: string }>('POST', '/api/prompt', body),
+  prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
   exportVideo: (timeline: Timeline, height = 1080) => req<{ jobId: string }>('POST', '/api/export', { timeline, height }),
   exports: () => req<{ name: string; url: string }[]>('GET', '/api/exports'),
