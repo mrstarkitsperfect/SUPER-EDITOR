@@ -4,11 +4,11 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { MediaAsset, Preset, Region, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
+import type { Aspect, MediaAsset, PlanParams, Preset, Region, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
-import { appendSource, buildCaptionCues, emptyTimeline, resolveSource } from "./engine.ts";
-import { analyze, resolveFfmpeg, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
+import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveSource } from "./engine.ts";
+import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
 import { createMulticam } from "./multicam.ts";
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
@@ -33,6 +33,7 @@ const upload = multer({
 
 const ffmpegSource = await resolveFfmpeg();
 const hasFfmpeg = ffmpegSource !== null;
+const FFMPEG_DIR = ffmpegSource && ffmpegSource !== "system" ? ffmpegPath() : null;
 if (ffmpegSource === "bundled") console.log("Using the ffmpeg bundled with the editor.");
 if (!hasFfmpeg) {
   console.error("\n  ffmpeg was not found, so uploads, previews and exports won't work yet.");
@@ -132,12 +133,35 @@ app.delete("/api/media/:id", wrap((req, res) => {
 }));
 
 // ---------- reference videos -> presets ----------
+/** yt-dlp on PATH, or a copy fetched once from its official GitHub release into data/bin. */
+let ytDlpBin: string | null = null;
+async function ytDlp(update: (p: number, m: string) => void): Promise<string> {
+  if (ytDlpBin) return ytDlpBin;
+  const ok = async (bin: string) => { try { return (await run(bin, ["--version"])).code === 0; } catch { return false; } };
+  if (await ok("yt-dlp")) return (ytDlpBin = "yt-dlp");
+  const asset = process.platform === "win32" ? "yt-dlp.exe" : process.platform === "darwin" ? "yt-dlp_macos" : "yt-dlp_linux";
+  const local = path.join(DATA_DIR, "bin", asset);
+  if (!fs.existsSync(local)) {
+    update(0.01, "Getting the link downloader (one time)");
+    const r = await fetch(`https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`);
+    if (!r.ok) throw new Error(`Couldn't download yt-dlp (${r.status}). Install it yourself or upload the video file instead.`);
+    fs.mkdirSync(path.dirname(local), { recursive: true });
+    fs.writeFileSync(local + ".part", Buffer.from(await r.arrayBuffer()));
+    fs.renameSync(local + ".part", local);
+    fs.chmodSync(local, 0o755);
+  }
+  if (!(await ok(local))) throw new Error("The link downloader couldn't start. Upload the video file instead.");
+  return (ytDlpBin = local);
+}
+
 async function downloadLink(url: string, update: (p: number, m: string) => void) {
   if (!/^https?:\/\//i.test(url)) throw new Error("That doesn't look like a link");
   const rid = id("ref");
   const tmpl = path.join(DIRS.refs, `${rid}.%(ext)s`);
+  const bin = await ytDlp(update);
   update(0.02, "Downloading reference");
-  const r = await run("yt-dlp", [
+  const r = await run(bin, [
+    ...(FFMPEG_DIR ? ["--ffmpeg-location", FFMPEG_DIR] : []),
     "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
     "--merge-output-format", "mp4", "--no-playlist", "--max-filesize", "1500M",
     "--write-info-json", "-o", tmpl, "--print", "after_move:filepath", url,
@@ -280,6 +304,51 @@ app.post("/api/prompt", wrap((req, res) => {
       { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame },
       ctx(),
     );
+    db.timeline = result.timeline;
+    save();
+    return result;
+  });
+  res.json({ jobId: job.id });
+}));
+
+/**
+ * One-click edit: lays all chosen footage on V1 (multicam groups instead of their angles),
+ * then applies a saved style or a clean default, optional captions, format and length cap.
+ */
+app.post("/api/autoedit", wrap((req, res) => {
+  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[] };
+  const preset = body.presetId ? db.presets.find((p) => p.id === body.presetId) : undefined;
+  if (body.presetId && !preset) throw new Error("That style no longer exists");
+  const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.map((m) => m.id));
+  if (!wanted.size) throw new Error("Import some footage first");
+  const job = startJob("autoedit", async (u) => {
+    u(0.1, "Laying out your footage");
+    const tl = emptyTimeline();
+    const inGroup = new Set<string>();
+    for (const g of db.multicams) {
+      if (g.angles.some((a) => wanted.has(a.assetId))) { appendSource(tl, { multicamId: g.id }, ctx()); g.angles.forEach((a) => inGroup.add(a.assetId)); }
+    }
+    for (const m of [...db.media].sort((a, b) => a.createdAt - b.createdAt)) {
+      if (wanted.has(m.id) && !inGroup.has(m.id)) appendSource(tl, { assetId: m.id }, ctx());
+    }
+    u(0.4, preset ? `Applying "${preset.name}"` : "Tightening the cut");
+    const params: PlanParams = preset
+      ? profileToParams(preset.profile)
+      : { targetShotLength: 4, silenceTrim: { enabled: true, minSilence: 0.45, padding: 0.08 }, punchIns: { enabled: true, scale: 1.15, everyNShots: 3 }, color: { brightness: 0, contrast: 1.05, saturation: 1.1, warmth: 0.1 }, aspect: "16:9", captions: { style: "none", position: "bottom" }, transition: "hard-cut", maxDuration: null, multicamAutoSwitch: true };
+    if (body.aspect) params.aspect = body.aspect;
+    if (body.captions === true && params.captions.style === "none") params.captions = { style: "bold-pop", position: params.aspect === "9:16" ? "center" : "bottom" };
+    if (body.captions === false) params.captions = { ...params.captions, style: "none" };
+    if (body.maxDuration) params.maxDuration = body.maxDuration;
+    const explanation = applyStyle(tl, params, ctx());
+    if (preset) { tl.appliedPresetId = preset.id; explanation.unshift(`Used your "${preset.name}" style.`); }
+    buildCaptionCues(tl, ctx());
+    if (params.captions.style !== "none" && !tl.captionCues?.length) explanation.push(transcriptionEnabled() ? "Captions turn on once the clips finish transcribing." : "Captions need transcription (ELEVENLABS_API_KEY).");
+    let result = { timeline: tl, explanation, usedAI: false };
+    if (body.prompt?.trim()) {
+      u(0.6, aiEnabled() ? "Claude is adding your extras" : "Adding your extras");
+      const extra = await runPrompt({ prompt: body.prompt, timeline: tl, presets: db.presets, selectedItemIds: [], playhead: 0, history: body.history ?? [] }, ctx());
+      result = { timeline: extra.timeline, explanation: [...explanation, ...extra.explanation], usedAI: extra.usedAI };
+    }
     db.timeline = result.timeline;
     save();
     return result;

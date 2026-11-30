@@ -272,7 +272,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
             }}
           />
         ))}
-        {!clip && <div className="frame-empty">{v1?.items.length ? '' : 'Add clips from the media bin to start'}</div>}
+        {!clip && <div className="frame-empty">{v1?.items.length ? '' : 'Drop your videos anywhere to start'}</div>}
         {overlays.map((it) =>
           it.type === 'text' ? <TextOverlay key={it.id} it={it} t={playhead} frameH={frame.h} frameW={frame.w} />
             : it.type === 'effect' ? <EffectOverlay key={it.id} fx={it} t={playhead} />

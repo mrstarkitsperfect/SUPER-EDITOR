@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { MediaAsset, MulticamGroup } from '../../../shared/types'
 import type { SfxInfo } from '../api'
 import { fmt } from '../timeline'
@@ -16,13 +16,19 @@ interface Props {
   onTranscribe: (id: string) => void
   onCreateMulticam: (ids: string[]) => void
   onDeleteMulticam: (id: string) => void
+  tab: BinTab
+  onTab: (t: BinTab) => void
+  stylePanel: ReactNode
 }
+
+export type BinTab = 'media' | 'styles' | 'sfx'
 
 const drag = (data: object) => (e: React.DragEvent) => e.dataTransfer.setData('application/x-stylecut', JSON.stringify(data))
 
 export function MediaBin(p: Props) {
   const [picked, setPicked] = useState<string[]>([])
-  const [tab, setTab] = useState<'media' | 'sfx'>('media')
+  const tab = p.tab
+  const setTab = p.onTab
   const toggle = (id: string) => setPicked((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
 
   return (
@@ -33,6 +39,7 @@ export function MediaBin(p: Props) {
     >
       <div className="seg">
         <button className={tab === 'media' ? 'on' : ''} onClick={() => setTab('media')}>Media</button>
+        <button className={tab === 'styles' ? 'on' : ''} onClick={() => setTab('styles')}>Styles</button>
         <button className={tab === 'sfx' ? 'on' : ''} onClick={() => setTab('sfx')}>Sounds</button>
       </div>
       {tab === 'media' ? (
@@ -90,6 +97,8 @@ export function MediaBin(p: Props) {
           ))}
           {!p.media.length && <p className="hint">Tip: select two or more clips of the same moment to build a multicam. Angles sync automatically by audio.</p>}
         </>
+      ) : tab === 'styles' ? (
+        p.stylePanel
       ) : (
         <div className="sfx-list">
           <p className="hint">Drag a sound onto an audio track, or ask for it in the prompt.</p>
