@@ -29,31 +29,55 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   return j as T
 }
 
+/**
+ * In development the page is served by Vite on :5173 and proxies /api to the server on :8787.
+ * Big uploads go straight to the server instead: the dev proxy can drop multi-GB requests,
+ * which shows up as a bare "Request failed (500)".
+ */
+const DIRECT = import.meta.env.DEV ? `${location.protocol}//${location.hostname}:${import.meta.env.VITE_API_PORT ?? 8787}` : ''
+
+function sendOnce<T>(url: string, body: FormData, onProgress?: (f: number) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', url)
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
+    xhr.upload.onload = () => onProgress?.(1)
+    xhr.onerror = () => reject(Object.assign(new Error("Upload failed: can't reach the Stylecut server. Is `npm run dev` still running?"), { network: true }))
+    xhr.onload = () => {
+      let j: unknown = {}
+      try { j = JSON.parse(xhr.responseText) } catch { /* not json */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(j as T)
+      else reject(new Error((j as { error?: string }).error ?? `Upload failed (${xhr.status}). Check the window running npm run dev for the reason.`))
+    }
+    xhr.send(body)
+  })
+}
+
+async function sendWithProgress<T>(path: string, body: FormData, onProgress?: (f: number) => void): Promise<T> {
+  if (!DIRECT) return sendOnce<T>(path, body, onProgress)
+  try {
+    return await sendOnce<T>(DIRECT + path, body, onProgress)
+  } catch (e) {
+    // e.g. a firewall blocks :8787 from the browser: fall back to the proxy
+    if ((e as { network?: boolean }).network) return sendOnce<T>(path, body, onProgress)
+    throw e
+  }
+}
+
 export const api = {
+  jobs: () => req<Job[]>('GET', '/api/jobs'),
   state: () => req<AppState>('GET', '/api/state'),
-  upload: (files: File[], onProgress?: (fraction: number) => void) =>
-    new Promise<{ asset: MediaAsset; jobId: string }[]>((resolve, reject) => {
-      const fd = new FormData()
-      files.forEach((f) => fd.append('files', f))
-      const xhr = new XMLHttpRequest()
-      xhr.open('POST', '/api/media')
-      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
-      xhr.upload.onload = () => onProgress?.(1)
-      xhr.onerror = () => reject(new Error("Upload failed: can't reach the Stylecut server. Is `npm run dev` still running?"))
-      xhr.onload = () => {
-        let j: unknown = {}
-        try { j = JSON.parse(xhr.responseText) } catch { /* not json */ }
-        if (xhr.status >= 200 && xhr.status < 300) resolve(j as { asset: MediaAsset; jobId: string }[])
-        else reject(new Error((j as { error?: string }).error ?? `Upload failed (${xhr.status})`))
-      }
-      xhr.send(fd)
-    }),
+  upload: (files: File[], onProgress?: (fraction: number) => void) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return sendWithProgress<{ asset: MediaAsset; jobId: string }[]>('/api/media', fd, onProgress)
+  },
   deleteMedia: (id: string) => req('DELETE', `/api/media/${id}`),
   transcribe: (id: string) => req<{ jobId: string }>('POST', `/api/media/${id}/transcribe`),
-  learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }) => {
+  learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }, onProgress?: (f: number) => void) => {
     const fd = new FormData()
     for (const [k, v] of Object.entries(fields)) if (v) fd.append(k, v as string | Blob)
-    return req<{ jobId: string }>('POST', '/api/references', fd)
+    return fields.file ? sendWithProgress<{ jobId: string }>('/api/references', fd, onProgress) : req<{ jobId: string }>('POST', '/api/references', fd)
   },
   updatePreset: (id: string, patch: Partial<Preset>) => req<Preset>('PUT', `/api/presets/${id}`, patch),
   duplicatePreset: (id: string) => req<Preset>('POST', `/api/presets/${id}/duplicate`),

@@ -273,4 +273,8 @@ export interface Job<T = unknown> {
   message: string;
   result?: T;
   error?: string;
+  /** What it is working on, e.g. the file name. */
+  label?: string;
+  startedAt?: number;
+  endedAt?: number;
 }

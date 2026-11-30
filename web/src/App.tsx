@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipItem, ClipSuggestion, EditResult, Region, Timeline } from '../../shared/types'
 import { api, isVideoFile, isVideoLink, waitJob, type AppState } from './api'
 import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
+import { Activity, type Upload } from './components/Activity'
 import { StylePanel } from './components/StylePanel'
 import type { BinTab } from './components/MediaBin'
 import { Inspector } from './components/Inspector'
@@ -33,7 +34,11 @@ export default function App() {
   const [exporting, setExporting] = useState<string | null>(null)
   const [exported, setExported] = useState<{ url: string; name: string } | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
-  const [uploading, setUploading] = useState<{ label: string; pct: number; stage: string } | null>(null)
+  const [uploads, setUploads] = useState<Upload[]>([])
+  const [activityOpen, setActivityOpen] = useState(false)
+  const [running, setRunning] = useState(0)
+  const active = uploads.filter((u) => u.stage === 'Uploading' || u.stage === 'Reading video')
+  const uploading = active.length ? { label: active.length > 1 ? `${active.length} videos` : active[0].label, pct: Math.round(active.reduce((s, u) => s + u.pct, 0) / active.length), stage: active.every((u) => u.stage === 'Reading video') ? 'Reading video' : 'Uploading' } : null
   const [drawing, setDrawing] = useState(false)
   const [regions, setRegions] = useState<Region[]>([])
   const [history, setHistory] = useState<{ prompt: string; explanation: string[] }[]>([])
@@ -184,24 +189,28 @@ export default function App() {
     const skipped = all.length - files.length
     if (skipped) notify(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't videos" : "isn't a video"}`, 'error')
     if (!files.length) return
-    const label = files.length > 1 ? `${files.length} videos` : files[0].name
-    setUploading({ label, pct: 0, stage: 'Uploading' })
-    try {
-      const res = await api.upload(files, (f) => setUploading({ label, pct: Math.round(f * 100), stage: f >= 1 ? 'Reading video' : 'Uploading' }))
-      setUploading(null)
-      await refresh()
-      notify(`Imported ${label}`)
-      for (const { asset, jobId } of res) {
-        setProgress((p) => ({ ...p, [asset.id]: 'analyzing' }))
-        waitJob(jobId, (_p, m) => setProgress((p) => ({ ...p, [asset.id]: m.toLowerCase() })))
-          .then(() => refresh())
-          .catch((e) => notify(`${asset.name}: ${(e as Error).message}`, 'error'))
-          .finally(() => setProgress((p) => { const n = { ...p }; delete n[asset.id]; return n }))
+    setActivityOpen(true)
+    // one request per file: each gets its own progress, and one bad file doesn't sink the rest
+    await Promise.all(files.map(async (file) => {
+      const uid = `${Date.now()}-${Math.random()}`
+      const set = (patch: Partial<Upload>) => setUploads((list) => list.map((u) => (u.id === uid ? { ...u, ...patch } : u)))
+      setUploads((list) => [...list, { id: uid, label: file.name, size: file.size, pct: 0, stage: 'Uploading', startedAt: Date.now() }])
+      try {
+        const res = await api.upload([file], (f) => set({ pct: Math.round(f * 100), stage: f >= 1 ? 'Reading video' : 'Uploading' }))
+        set({ stage: 'Done', pct: 100 })
+        await refresh()
+        for (const { asset, jobId } of res) {
+          setProgress((p) => ({ ...p, [asset.id]: 'analyzing' }))
+          waitJob(jobId, (_p, m) => setProgress((p) => ({ ...p, [asset.id]: m.toLowerCase() })))
+            .then(() => refresh())
+            .catch((e) => notify(`${asset.name}: ${(e as Error).message}`, 'error'))
+            .finally(() => setProgress((p) => { const n = { ...p }; delete n[asset.id]; return n }))
+        }
+      } catch (e) {
+        set({ stage: 'Failed', error: (e as Error).message })
+        notify((e as Error).message.startsWith(file.name) ? (e as Error).message : `${file.name}: ${(e as Error).message}`, 'error')
       }
-    } catch (e) {
-      setUploading(null)
-      notify((e as Error).message, 'error')
-    }
+    }))
   }
 
   uploadRef.current = upload
@@ -324,6 +333,7 @@ export default function App() {
   const doExport = async () => {
     if (!tl) return
     setExporting('Starting')
+    setActivityOpen(true)
     setExported(null)
     try {
       const { jobId } = await api.exportVideo(tl)
@@ -357,6 +367,9 @@ export default function App() {
         </nav>
         <div className="top-right">
           <span className={`status-dot ${state.capabilities.ai ? 'on' : ''}`} title={state.capabilities.ai ? 'Claude is connected' : 'Set ANTHROPIC_API_KEY on the server to enable AI'}>{state.capabilities.ai ? 'AI on' : 'AI off'}</span>
+          <button className={`ghost activity-btn ${running + active.length ? 'busy' : ''}`} onClick={() => setActivityOpen((o) => !o)} title="Imports, analysis and exports">
+            {running + active.length ? <span className="spinner" /> : null}Activity{running + active.length ? ` (${running + active.length})` : ''}
+          </button>
           <button className="ghost" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">?</button>
           <button className="ghost" onClick={() => setAutoOpen({})} disabled={!state.media.length} title="Build the whole edit in one click (A)">⚡ Auto edit</button>
           <button className="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)">↶</button>
@@ -490,6 +503,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={setRunning} />
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`} title="Click to dismiss" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>{t.msg}</div>)}</div>
     </div>
   )

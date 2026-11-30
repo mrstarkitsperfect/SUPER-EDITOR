@@ -60,9 +60,11 @@ export function assetPath(a: MediaAsset) {
 
 // ---- jobs ----
 const jobs = new Map<string, Job>();
-export function startJob<T>(kind: string, fn: (update: (p: number, msg: string) => void) => Promise<T>): Job<T> {
-  const job: Job<T> = { id: id("job"), kind, status: "running", progress: 0, message: "Starting" };
+export function startJob<T>(kind: string, fn: (update: (p: number, msg: string) => void) => Promise<T>, label?: string): Job<T> {
+  const job: Job<T> = { id: id("job"), kind, status: "running", progress: 0, message: "Starting", label, startedAt: Date.now() };
   jobs.set(job.id, job);
+  // keep the 60 most recent
+  if (jobs.size > 60) jobs.delete(jobs.keys().next().value!);
   const update = (p: number, msg: string) => {
     job.progress = Math.max(job.progress, Math.min(1, p));
     job.message = msg;
@@ -73,12 +75,16 @@ export function startJob<T>(kind: string, fn: (update: (p: number, msg: string) 
       job.status = "done";
       job.progress = 1;
       job.message = "Done";
+      job.endedAt = Date.now();
     })
     .catch((e: Error) => {
       console.error(`[job ${kind}]`, e);
       job.status = "error";
       job.error = e.message;
+      job.endedAt = Date.now();
     });
   return job;
 }
 export const getJob = (jid: string) => jobs.get(jid);
+/** Recent jobs, newest first, without their (possibly large) results. */
+export const listJobs = () => [...jobs.values()].reverse().map(({ result: _r, ...j }) => j);
