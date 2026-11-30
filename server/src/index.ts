@@ -14,7 +14,7 @@ import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
 import { ensureSfx } from "./sfx.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
-import { DATA_DIR, db, DIRS, assetPath, getJob, id, save, startJob, urlFor } from "./store.ts";
+import { DATA_DIR, db, DIRS, assetPath, getJob, id, listJobs, save, startJob, urlFor } from "./store.ts";
 import { learnStyle } from "./style.ts";
 import { seedBuiltins } from "./builtins.ts";
 import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
@@ -22,7 +22,7 @@ import { transcribe, transcriptionEnabled } from "./transcribe.ts";
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: "20mb" }));
+app.use(express.json({ limit: "200mb" }));
 app.use("/files", express.static(DATA_DIR, { acceptRanges: true, maxAge: "1h" }));
 
 const upload = multer({
@@ -30,7 +30,7 @@ const upload = multer({
     destination: DIRS.media,
     filename: (_req, file, cb) => cb(null, `${id("m")}${path.extname(file.originalname).toLowerCase() || ".mp4"}`),
   }),
-  limits: { fileSize: 8 * 1024 * 1024 * 1024 },
+  // no size cap: long 4K footage is often tens of GB. Free disk space is the only limit.
 });
 
 const ffmpegSource = await resolveFfmpeg();
@@ -63,6 +63,7 @@ app.get("/api/state", (_req, res) => {
     capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
   });
 });
+app.get("/api/jobs", (_req, res) => { res.json(listJobs()); });
 app.get("/api/jobs/:id", (req, res) => {
   const j = getJob(req.params.id);
   j ? res.json(j) : res.status(404).json({ error: "No such job" });
@@ -78,7 +79,7 @@ async function ingest(file: string, name: string): Promise<MediaAsset> {
 }
 
 function analyzeJob(asset: MediaAsset) {
-  return startJob("analyze", async (update) => {
+  const job = startJob("analyze", async (update) => {
     asset.analysis = await analyze(assetPath(asset), asset.duration, asset.hasAudio, update);
     save();
     if (transcriptionEnabled() && asset.hasAudio) {
@@ -87,10 +88,14 @@ function analyzeJob(asset: MediaAsset) {
     }
     return asset;
   });
+  job.label = asset.name;
+  return job;
 }
 
 app.post("/api/media", upload.array("files", 20), wrap(async (req, res) => {
   const files = (req.files as Express.Multer.File[]) ?? [];
+  console.log(`Import: ${files.map((f) => `${f.originalname} (${(f.size / 1e6).toFixed(1)} MB)`).join(", ") || "no files received"}`);
+  if (!files.length) throw new Error("No video arrived at the server. Try again, or try a smaller file.");
   const out: { asset: MediaAsset; jobId: string }[] = [];
   for (const f of files) {
     try {
@@ -99,7 +104,10 @@ app.post("/api/media", upload.array("files", 20), wrap(async (req, res) => {
       out.push({ asset, jobId: analyzeJob(asset).id });
     } catch (e) {
       fs.rmSync(f.path, { force: true });
-      throw new Error(`${f.originalname}: ${(e as Error).message}`);
+      const msg = (e as Error).message;
+      throw new Error(/ffprobe failed|Invalid data|moov atom/i.test(msg)
+        ? `${f.originalname} isn't a readable video. It may be incomplete, still syncing from OneDrive/iCloud, or use a format ffmpeg can't open.`
+        : `${f.originalname}: ${msg}`);
     }
   }
   save();
@@ -122,6 +130,7 @@ app.post("/api/media/:id/transcribe", wrap((req, res) => {
     save();
     return a;
   });
+  job.label = a.name;
   res.json({ jobId: job.id });
 }));
 
@@ -166,7 +175,7 @@ async function downloadLink(url: string, update: (p: number, m: string) => void)
   const r = await run(bin, [
     ...(FFMPEG_DIR ? ["--ffmpeg-location", FFMPEG_DIR] : []),
     "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
-    "--merge-output-format", "mp4", "--no-playlist", "--max-filesize", "1500M",
+    "--merge-output-format", "mp4", "--no-playlist", "--max-filesize", "8G",
     "--write-info-json", "-o", tmpl, "--print", "after_move:filepath", url,
   ], (line) => {
     const m = line.match(/(\d+(?:\.\d+)?)%/);
@@ -228,6 +237,7 @@ app.post("/api/references", upload.single("file"), wrap((req, res) => {
     if (process.env.STYLECUT_KEEP_REFS !== "1") fs.rmSync(file, { force: true });
     return preset;
   });
+  job.label = uploaded?.originalname ?? url;
   res.json({ jobId: job.id });
 }));
 
@@ -263,6 +273,7 @@ app.post("/api/multicam", wrap((req, res) => {
     save();
     return g;
   });
+  job.label = name || "Multicam";
   res.json({ jobId: job.id });
 }));
 app.put("/api/multicam/:id", wrap((req, res) => {
@@ -319,6 +330,7 @@ app.post("/api/prompt", wrap((req, res) => {
     save();
     return result;
   });
+  job.label = body.prompt.slice(0, 60);
   res.json({ jobId: job.id });
 }));
 
@@ -368,6 +380,7 @@ app.post("/api/autoedit", wrap((req, res) => {
     save();
     return result;
   });
+  job.label = preset ? `Auto edit · ${preset.name}` : "Auto edit";
   res.json({ jobId: job.id });
 }));
 
@@ -397,6 +410,7 @@ app.post("/api/clips", wrap((req, res) => {
     u(0.7, "Scoring moments");
     return findClips(asset, { minLen, maxLen, count, prompt });
   });
+  job.label = "Finding highlights";
   res.json({ jobId: job.id });
 }));
 
@@ -423,6 +437,7 @@ app.post("/api/export", wrap((req, res) => {
     const file = await renderTimeline(tl, ctx(), { height, range }, u);
     return { url: urlFor(file), name: path.basename(file) };
   });
+  job.label = "Export";
   res.json({ jobId: job.id });
 }));
 app.get("/api/exports", (_req, res) => {
@@ -484,8 +499,23 @@ if (fs.existsSync(webDist)) {
   app.get(/^(?!\/api|\/files).*/, (_req, res) => res.sendFile(path.join(webDist, "index.html")));
 }
 
+// Errors from middleware (uploads, bad JSON) come back as readable JSON instead of a bare 500 page.
+app.use((err: Error & { code?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error("Request error:", err);
+  const msg = err.code === "LIMIT_FILE_SIZE" ? "That file is too large for the upload settings."
+    : err.code === "ENOSPC" ? "Your disk is full, so the video couldn't be saved."
+    : err.message || "Something went wrong on the server";
+  if (!res.headersSent) res.status(err.code?.startsWith("LIMIT_") ? 413 : 500).json({ error: msg });
+});
+// Keep the editor running if one job hits an unexpected error.
+process.on("uncaughtException", (e) => console.error("Unexpected error (server kept running):", e));
+process.on("unhandledRejection", (e) => console.error("Unexpected rejection (server kept running):", e));
+
 startScheduler();
 const PORT = Number(process.env.PORT ?? 8787);
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Stylecut server on http://localhost:${PORT}  (AI: ${aiEnabled() ? "on" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
 });
+// Node cuts off requests after 5 minutes by default, which kills big uploads partway through.
+server.requestTimeout = 0;
+server.timeout = 0;

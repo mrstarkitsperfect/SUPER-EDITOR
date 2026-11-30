@@ -30,7 +30,7 @@ export function StylePanel({ presets, aiOn, copiedId, incoming, onApply, onCopy,
     if (busy) return
     setBusy('Starting')
     try {
-      const { jobId } = await api.learnStyle(src)
+      const { jobId } = await api.learnStyle(src, (f) => setBusy(f < 1 ? `Uploading ${Math.round(f * 100)}%` : 'Reading video'))
       const preset = await waitJob<Preset>(jobId, (_p, m) => setBusy(m))
       await onChanged()
       setFresh(preset)
