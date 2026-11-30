@@ -19,13 +19,27 @@ A prompt-driven AI video editor. Describe the edit in plain English and Stylecut
 
 ## Quick start
 
-Requirements: Node 22+, ffmpeg/ffprobe on your PATH, and (for links) [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+Requirements: Node 22+ and (optional) ffmpeg/ffprobe on your PATH. Without them the editor uses a copy of ffmpeg bundled through npm. For links you also need [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
 ```bash
 npm run setup          # install server + web deps
 cp server/.env.example server/.env   # optional: add API keys
 npm run dev            # API on :8787, editor on http://localhost:5173
 ```
+
+On Windows (PowerShell):
+
+```powershell
+# in a normal (not administrator) PowerShell window
+winget install OpenJS.NodeJS.LTS; winget install Git.Git
+# close and reopen PowerShell, then:
+git clone https://github.com/mrstarkitsperfect/SUPER-EDITOR.git; cd SUPER-EDITOR
+npm run setup
+copy server\.env.example server\.env; notepad server\.env
+npm run dev
+```
+
+ffmpeg comes bundled. To use your own build instead, put it on PATH or set `FFMPEG_PATH` / `FFPROBE_PATH` in `server/.env`.
 
 Production-style single server:
 
