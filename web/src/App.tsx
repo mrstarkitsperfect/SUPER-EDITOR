@@ -57,6 +57,9 @@ export default function App() {
   const [storageOpen, setStorageOpen] = useState(false)
   const [relinkId, setRelinkId] = useState<string | null>(null)
   const [mcEditId, setMcEditId] = useState<string | null>(null)
+  // DaVinci-style multicam view: every angle large on the left, the program on the right
+  const [mcView, setMcViewRaw] = useState(() => { try { return localStorage.getItem('choppa.mcView') !== '0' } catch { return true } })
+  const setMcView = (v: boolean) => { setMcViewRaw(v); try { localStorage.setItem('choppa.mcView', v ? '1' : '0') } catch { /* private mode */ } }
   const [approved, setApproved] = useState<string | null>(null)
   const readyPosts = useRef<Set<string> | null>(null)
 
@@ -266,7 +269,7 @@ export default function App() {
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   keyRef.current = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement)?.tagName
-    if (tab !== 'edit' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return
+    if (tab !== 'edit' || mcEditId || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return
     const mod = e.metaKey || e.ctrlKey
     const k = e.key.toLowerCase()
     const done = () => e.preventDefault()
@@ -676,13 +679,25 @@ export default function App() {
           <section className="center">
             {timelineEmpty && state.media.length > 0 ? (
               <AutoEdit media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
+            ) : mcView && mcGroup && clipUnder ? (
+              <div className="mc-view">
+                <div className="mc-src">
+                  <div className="mc-view-head"><span>{mcGroup.name}</span><span className="muted">Source · click an angle or press 1-{Math.min(9, mcGroup.angles.length)} to cut</span></div>
+                  <MulticamStrip layout="grid" group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} onUnplayable={fixUnplayable} />
+                </div>
+                <div className="mc-prog">
+                  <div className="mc-view-head"><span>Program</span><span className="muted">{mcGroup.angles[clipUnder.angle ?? 0]?.label}</span></div>
+                  <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} />
+                </div>
+              </div>
             ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} />}
             {!timelineEmpty && <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
               <button className="play" onClick={() => setPlaying((p) => !p)} title="Play/pause (Space)">{playing ? '❚❚' : '▶'}</button>
+              {mcGroup && <button className={'small ghost' + (mcView ? ' on' : '')} onClick={() => setMcView(!mcView)} title="Show every angle large next to the program, like DaVinci's multicam viewer">{mcView ? 'Single viewer' : 'Multicam view'}</button>}
               <span className="muted">{tl.aspect}{tl.appliedPresetId ? ` · ${state.presets.find((p) => p.id === tl.appliedPresetId)?.name ?? ''}` : ''}</span>
             </div>}
-            {mcGroup && clipUnder && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} onUnplayable={fixUnplayable} />}
+            {mcGroup && clipUnder && !mcView && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} onUnplayable={fixUnplayable} />}
             <PromptBox
               presets={state.presets}
               busy={promptBusy}
