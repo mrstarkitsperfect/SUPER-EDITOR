@@ -42,6 +42,7 @@ export default function App() {
   const [uploads, setUploads] = useState<Upload[]>([])
   const [activityOpen, setActivityOpen] = useState(false)
   const [running, setRunning] = useState(0)
+  const lastRunning = useRef(0)
   const active = uploads.filter((u) => u.stage === 'Uploading' || u.stage === 'Reading video')
   const uploading = active.length ? { label: active.length > 1 ? `${active.length} videos` : active[0].label, pct: Math.round(active.reduce((s, u) => s + u.pct, 0) / active.length), stage: active.every((u) => u.stage === 'Reading video') ? 'Reading video' : 'Uploading' } : null
   const [drawing, setDrawing] = useState(false)
@@ -81,6 +82,13 @@ export default function App() {
     }
     readyPosts.current = ready
   }, [notify])
+
+  // when background work (analysis, previews) finishes, pick up its results
+  const onRunning = useCallback((n: number) => {
+    if (n < lastRunning.current) void refresh().catch(() => {})
+    lastRunning.current = n
+    setRunning(n)
+  }, [refresh])
 
   useEffect(() => {
     void refresh().catch((e) => notify(`Can't reach the Stark Choppa server: ${(e as Error).message}`, 'error'))
@@ -367,6 +375,25 @@ export default function App() {
     } else void append(data)
   }
 
+  // a file that plays black in the browser (ProRes, 10-bit, HEVC...) gets a light preview copy; exports keep the original
+  const previewAsked = useRef(new Set<string>())
+  const fixUnplayable = useCallback((id: string) => {
+    if (previewAsked.current.has(id)) return
+    previewAsked.current.add(id)
+    void (async () => {
+      const a = (await api.state()).media.find((m) => m.id === id)
+      if (!a) return
+      try {
+        const { jobId } = await api.makePreview(id)
+        if (!jobId) { await refresh(); return }
+        notify(`${a.name} can't play in the browser, so it shows black. Making a light preview copy to edit with; exports still use the full-quality original.`, 'info')
+        await waitJob(jobId)
+        await refresh()
+        notify(`${a.name} is ready to view`, 'ok')
+      } catch (e) { notify((e as Error).message, 'error') }
+    })()
+  }, [refresh, notify])
+
   const updateMulticam = async (id: string, patch: Partial<MulticamGroup>) => {
     // show it right away, then save
     setState((st) => st && { ...st, multicams: st.multicams.map((g) => (g.id === id ? { ...g, ...patch } : g)) })
@@ -649,13 +676,13 @@ export default function App() {
           <section className="center">
             {timelineEmpty && state.media.length > 0 ? (
               <AutoEdit media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
-            ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />}
+            ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} />}
             {!timelineEmpty && <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
               <button className="play" onClick={() => setPlaying((p) => !p)} title="Play/pause (Space)">{playing ? '❚❚' : '▶'}</button>
               <span className="muted">{tl.aspect}{tl.appliedPresetId ? ` · ${state.presets.find((p) => p.id === tl.appliedPresetId)?.name ?? ''}` : ''}</span>
             </div>}
-            {mcGroup && clipUnder && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} />}
+            {mcGroup && clipUnder && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} onUnplayable={fixUnplayable} />}
             <PromptBox
               presets={state.presets}
               busy={promptBusy}
@@ -748,7 +775,7 @@ export default function App() {
         return g ? <MulticamEditor group={g} media={state.media} onApply={applyGroupChange} onUpdate={(p) => void updateMulticam(g.id, p)} onResync={(m, t) => void resyncMulticam(g.id, m, t)} notify={notify} onClose={() => setMcEditId(null)} /> : null
       })()}
       {storageOpen && <StoragePanel onClose={() => setStorageOpen(false)} onChanged={() => void refresh()} notify={notify} />}
-      <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={setRunning} />
+      <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={onRunning} />
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`} title="Click to dismiss" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>{t.msg}</div>)}</div>
     </div>
   )

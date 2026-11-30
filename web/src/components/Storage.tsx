@@ -84,7 +84,7 @@ export function StoragePanel({ onClose, onChanged, notify }: { onClose: () => vo
     { k: 'Imported footage', v: r.imported, c: 'var(--video)' },
     { k: 'Exports', v: r.exports, c: 'var(--accent)' },
     { k: 'Cache', v: r.cache, c: 'var(--sfx)' },
-    { k: 'Thumbnails', v: r.thumbs, c: 'var(--muted)' },
+    { k: 'Thumbnails & previews', v: r.thumbs, c: 'var(--muted)' },
   ]
   return (
     <div className="modal" onClick={onClose}>

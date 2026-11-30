@@ -13,6 +13,7 @@ export const DIRS = {
   exports: path.join(DATA_DIR, "exports"),
   sfx: path.join(DATA_DIR, "sfx"),
   tmp: path.join(DATA_DIR, "tmp"),
+  previews: path.join(DATA_DIR, "previews"),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { ClipItem, MediaAsset, MulticamGroup } from '../../../shared/types'
-import { angleClips, clipAt, mainAngleOf } from '../timeline'
+import { angleClips, clipAt, mainAngleOf, playUrl } from '../timeline'
 
 interface Props {
   group: MulticamGroup
@@ -9,10 +9,11 @@ interface Props {
   playing: boolean
   media: MediaAsset[]
   onSwitch: (angle: number) => void
+  onUnplayable?: (assetId: string) => void
 }
 
 /** DaVinci-style angle viewer: every angle in sync with the playhead; click (or press 1-9) to cut to it. */
-export function MulticamStrip({ group, clip, playhead, playing, media, onSwitch }: Props) {
+export function MulticamStrip({ group, clip, playhead, playing, media, onSwitch, onUnplayable }: Props) {
   const refs = useRef<(HTMLVideoElement | null)[]>([])
   const groupTime = clip.srcIn + (playhead - clip.start)
   const last = useRef(0)
@@ -45,7 +46,7 @@ export function MulticamStrip({ group, clip, playhead, playing, media, onSwitch 
         const live = !!at
         return (
           <button key={i} className={`mc-angle ${(clip.angle ?? 0) === i ? 'on' : ''}`} onClick={() => onSwitch(i)} title={`Cut to ${a.label} (${i + 1})${live ? '' : ' · not rolling here'}${main === i ? ' · main camera' : ''}`}>
-            <video ref={(el) => { refs.current[i] = el }} src={near?.url} muted preload="auto" playsInline style={{ opacity: live ? 1 : 0.25 }} />
+            <video ref={(el) => { refs.current[i] = el }} src={playUrl(near)} muted preload="auto" playsInline onError={() => near && onUnplayable?.(near.id)} onLoadedMetadata={(e) => { if (near && !e.currentTarget.videoWidth) onUnplayable?.(near.id) }} style={{ opacity: live ? 1 : 0.25 }} />
             <span>{i + 1} · {a.label}{main === i ? ' ★' : ''}{sound && typeof group.mainAudio === 'number' ? ' 🔊' : ''}{group.wideAngle === i ? ' · wide' : ''}</span>
           </button>
         )

@@ -81,6 +81,9 @@ export function deleteItems(tl: Timeline, ids: Set<string>) {
 export const angleClips = (a: MulticamAngle): AngleClip[] => [{ assetId: a.assetId, offset: a.offset }, ...(a.more ?? [])]
 export const flatClips = (g: MulticamGroup) => g.angles.flatMap((a, angle) => angleClips(a).map((c) => ({ ...c, angle })))
 
+/** What the editor plays: the light preview copy when the browser can't show the original. */
+export const playUrl = (a?: MediaAsset) => a?.preview ?? a?.url
+
 /** The file of angle `a` rolling at group time t, with the time inside it. */
 export function clipAt(a: MulticamAngle | undefined, t: number, media: MediaAsset[]): { asset: MediaAsset; time: number; offset: number } | null {
   if (!a) return null

@@ -206,8 +206,13 @@ export function appendSource(tl: Timeline, src: { assetId?: string; multicamId?:
   const dur = sourceDuration(src, ctx);
   if (!dur) return;
   const start = v1.items.reduce((m, i) => Math.max(m, i.start + i.duration), 0);
+  // a multicam starts where the first camera rolls (a recorder started earlier would give black picture)
+  const g = src.multicamId ? ctx.multicams.find((m) => m.id === src.multicamId) : undefined;
+  const cams = g ? flatClips(g).filter((c) => isVideo(ctx.media.find((m) => m.id === c.assetId))) : [];
+  const lead = cams.length ? Math.max(0, Math.min(...cams.map((c) => c.offset))) : 0;
+  if (dur - lead <= 0) return;
   v1.items.push({
-    id: id("it"), type: "clip", start: round(start), duration: round(dur), srcIn: 0, zoom: 1, volume: 1,
+    id: id("it"), type: "clip", start: round(start), duration: round(dur - lead), srcIn: round(lead), zoom: 1, volume: 1,
     ...(src.assetId ? { assetId: src.assetId } : { multicamId: src.multicamId, angle: mainOf(src.multicamId, ctx) }),
   });
 }

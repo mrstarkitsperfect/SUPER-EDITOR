@@ -67,6 +67,8 @@ export interface ProbeInfo {
   fps: number;
   hasAudio: boolean;
   hasVideo: boolean;
+  codec?: string;
+  pixFmt?: string;
 }
 
 export async function probe(file: string): Promise<ProbeInfo> {
@@ -79,12 +81,25 @@ export async function probe(file: string): Promise<ProbeInfo> {
   if (!v && !a) throw new Error("ffprobe failed: no video or audio stream found");
   const duration = Number(j.format.duration ?? v?.duration ?? a?.duration ?? 0);
   if (!v) return { duration, width: 0, height: 0, fps: 30, hasAudio: true, hasVideo: false };
+  const codec = String(v.codec_name ?? ""), pixFmt = String(v.pix_fmt ?? "");
   const [n, d] = String(v.avg_frame_rate || v.r_frame_rate || "30/1").split("/").map(Number);
   let width = v.width;
   let height = v.height;
   const rot = Number(v.tags?.rotate ?? v.side_data_list?.find((s: any) => s.rotation != null)?.rotation ?? 0);
   if (Math.abs(rot) === 90 || Math.abs(rot) === 270) [width, height] = [height, width];
-  return { duration, width, height, fps: d ? n / d : 30, hasAudio: !!a, hasVideo: true };
+  return { duration, width, height, fps: d ? n / d : 30, hasAudio: !!a, hasVideo: true, codec, pixFmt };
+}
+
+/**
+ * True when a browser likely can't show this video's picture (it would play black in the editor):
+ * pro codecs (ProRes, DNxHD, MPEG-2, ...), 10-bit or 4:2:2 colour, HEVC (needs a hardware decoder),
+ * or containers Chrome can't open. Exports always use the original file.
+ */
+export function needsPreview(info: { codec?: string; pixFmt?: string; hasVideo?: boolean }, file: string) {
+  if (info.hasVideo === false || !info.codec) return false;
+  if (!/^(h264|vp8|vp9|av1)$/.test(info.codec)) return true;
+  if (info.pixFmt && !/^yuvj?420p$/.test(info.pixFmt)) return true;
+  return /\.(avi|wmv|mts|m2ts|ts|mxf|mpg|mpeg|flv|3gp)$/i.test(file);
 }
 
 /** Waveform picture for audio-only files. */

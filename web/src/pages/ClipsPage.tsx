@@ -67,7 +67,7 @@ export function ClipsPage({ media, aiOn, onOpen, notify }: Props) {
         <button className="primary" disabled={!assetId || !!busy} onClick={run}>{busy ?? 'Find clips'}</button>
         {asset && !asset.transcript && aiOn && <p className="hint">Transcribe this video from the media bin for smarter, transcript-aware picks.</p>}
       </section>
-      {asset && <video ref={videoRef} className="clip-player" src={asset.url} controls />}
+      {asset && <video ref={videoRef} className="clip-player" src={asset.preview ?? asset.url} controls />}
       {clips.length > 0 && (
         <section className="clip-list">
           <h3>{clips.length} clips {usedAI && <span className="badge">AI</span>}</h3>

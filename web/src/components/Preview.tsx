@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
 import type { SfxInfo } from '../api'
-import { angleClips, aspectRatio, counterText, duration, flatClips, itemAt, resolveAudio, resolveClip, type Sources } from '../timeline'
+import { angleClips, aspectRatio, counterText, duration, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
 
 interface Props {
   timeline: Timeline
@@ -15,6 +15,8 @@ interface Props {
   drawing: boolean
   regions: Region[]
   onRegions: (r: Region[]) => void
+  /** A file's picture can't be shown by the browser (or the file is gone). */
+  onUnplayable?: (assetId: string) => void
 }
 
 const ANIM = 0.35
@@ -186,7 +188,7 @@ function RegionLayer({ regions, drawing, onRegions }: { regions: Region[]; drawi
   )
 }
 
-export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onPlayingChange, drawing, regions, onRegions }: Props) {
+export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onPlayingChange, drawing, regions, onRegions, onUnplayable }: Props) {
   const frameRef = useRef<HTMLDivElement>(null)
   const videos = useRef(new Map<string, HTMLVideoElement>())
   const [frame, setFrame] = useState({ w: 640, h: 360 })
@@ -335,14 +337,16 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
       <div ref={frameRef} className="frame" style={{ width: frame.w, height: frame.h }}>
         <ColorFixDefs fixes={colorFixes} />
         {usedAssets.map((a: MediaAsset) => a.hasVideo === false ? (
-          <audio key={a.id} ref={(el) => { if (el) videos.current.set(a.id, el as unknown as HTMLVideoElement); else videos.current.delete(a.id) }} src={a.url} preload="auto" />
+          <audio key={a.id} ref={(el) => { if (el) videos.current.set(a.id, el as unknown as HTMLVideoElement); else videos.current.delete(a.id) }} src={playUrl(a)} preload="auto" />
         ) : (
           <video
             key={a.id}
             ref={(el) => { if (el) videos.current.set(a.id, el); else videos.current.delete(a.id) }}
-            src={a.url}
+            src={playUrl(a)}
             preload="auto"
             playsInline
+            onError={() => onUnplayable?.(a.id)}
+            onLoadedMetadata={(e) => { if (!e.currentTarget.videoWidth) onUnplayable?.(a.id) }}
             className="frame-video"
             style={{
               opacity: resolved?.asset.id === a.id && resolved.time >= 0 ? 1 : 0,

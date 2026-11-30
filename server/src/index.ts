@@ -8,7 +8,7 @@ import type { Aspect, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset,
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveSource } from "./engine.ts";
-import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
+import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, needsPreview, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
 import { flatClips } from "./angles.ts";
 import { addToMulticam, colorMatch, createMulticam, editClips, pickBestAudio, resyncMulticam, type ClipEdit } from "./multicam.ts";
 import { confirmBoundsWithAI, proposeBounds, type PodcastBounds } from "./podcast.ts";
@@ -21,7 +21,7 @@ import { learnStyle } from "./style.ts";
 import { seedBuiltins } from "./builtins.ts";
 import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
-import { MEDIA_EXT, clearCache, deleteExport, listDir, moveOriginals, relink, shrinkAsset, storageReport } from "./storage.ts";
+import { MEDIA_EXT, clearCache, deleteExport, listDir, makePreview, moveOriginals, relink, shrinkAsset, storageReport } from "./storage.ts";
 
 const app = express();
 app.use(cors());
@@ -122,6 +122,7 @@ app.post("/api/media", upload.array("files", 20), wrap(async (req, res) => {
       const asset = await ingest(f.path, f.originalname);
       db.media.push(asset);
       out.push({ asset, jobId: analyzeJob(asset).id });
+      if (needsPreview(asset, f.originalname)) previewJob(asset);
     } catch (e) {
       fs.rmSync(f.path, { force: true });
       const msg = (e as Error).message;
@@ -168,6 +169,7 @@ app.post("/api/media/link", localOnly, wrap(async (req, res) => {
     const asset: MediaAsset = { id: aid, name: path.basename(file), url: `/files/ext/${aid}`, srcPath: file, thumb: urlFor(thumbFile), ...info, createdAt: Date.now() };
     db.media.push(asset);
     out.push({ asset, jobId: analyzeJob(asset).id });
+    if (needsPreview(asset, file)) previewJob(asset);
   }
   save();
   res.json(out);
@@ -214,6 +216,29 @@ app.post("/api/storage/move", localOnly, wrap((req, res) => {
   res.json({ jobId: job.id });
 }));
 
+/** One preview job per file at a time. */
+const previewJobs = new Map<string, string>();
+function previewJob(a: MediaAsset) {
+  const running = previewJobs.get(a.id);
+  const j = running ? getJob(running) : undefined;
+  if (j && j.status === "running") return j;
+  const job = startJob("preview", async (u) => {
+    try { await makePreview(a, u); save(); return a; } finally { previewJobs.delete(a.id); }
+  }, `Preview of ${a.name}`);
+  previewJobs.set(a.id, job.id);
+  return job;
+}
+/** The editor calls this when a file plays black; also re-makes a preview on request. */
+app.post("/api/media/:id/preview", wrap((req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a) throw new Error("No such media");
+  if (a.hasVideo === false) throw new Error(`${a.name} has no picture`);
+  if (a.srcPath && !fs.existsSync(a.srcPath)) throw new Error(`${a.name} isn't at ${a.srcPath} any more. Reconnect the drive or relink it.`);
+  if (a.preview && !fs.existsSync(path.join(DIRS.previews, `${a.id}.mp4`))) delete a.preview;
+  if (a.preview && !req.body?.force) { res.json({ jobId: "", asset: a }); return; }
+  res.json({ jobId: previewJob(a).id, asset: a });
+}));
+
 app.post("/api/media/:id/analyze", wrap((req, res) => {
   const a = db.media.find((m) => m.id === req.params.id);
   if (!a) throw new Error("No such media");
@@ -240,6 +265,7 @@ app.delete("/api/media/:id", wrap((req, res) => {
   const [a] = db.media.splice(i, 1);
   // linked files are the user's originals: only forget them
   if (!a.srcPath) fs.rmSync(assetPath(a), { force: true });
+  fs.rmSync(path.join(DIRS.previews, `${a.id}.mp4`), { force: true });
   if (db.timeline) for (const t of db.timeline.tracks) t.items = t.items.filter((it) => !(it.type === "clip" && it.assetId === a.id));
   save();
   res.json({ ok: true });
@@ -713,6 +739,23 @@ process.on("uncaughtException", (e) => console.error("Unexpected error (server k
 process.on("unhandledRejection", (e) => console.error("Unexpected rejection (server kept running):", e));
 
 startScheduler();
+
+/** Files imported before codecs were recorded: check them once, and make previews for any the browser can't show. */
+void (async () => {
+  for (const a of db.media.filter((m) => m.hasVideo !== false && !m.codec && !m.preview)) {
+    const file = assetPath(a);
+    if (!fs.existsSync(file)) continue;
+    try {
+      const info = await probe(file);
+      a.codec = info.codec; a.pixFmt = info.pixFmt;
+      save();
+      if (needsPreview(a, a.srcPath ?? a.name)) {
+        const j = previewJob(a);
+        while (j.status === "running") await new Promise((r) => setTimeout(r, 1000));
+      }
+    } catch (e) { console.warn("preview check", a.name, (e as Error).message); }
+  }
+})();
 const PORT = Number(process.env.PORT ?? 8787);
 const server = app.listen(PORT, () => {
   console.log(`Stark Choppa server on http://localhost:${PORT}  (AI: ${aiEnabled() ? "on" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
