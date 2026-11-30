@@ -1,0 +1,361 @@
+import "./env.ts";
+import express from "express";
+import cors from "cors";
+import multer from "multer";
+import fs from "node:fs";
+import path from "node:path";
+import type { MediaAsset, Preset, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
+import { aiEnabled } from "./ai.ts";
+import { findClips } from "./clips.ts";
+import { appendSource, buildCaptionCues, emptyTimeline } from "./engine.ts";
+import { analyze, probe, run, thumbnail } from "./ffmpeg.ts";
+import { createMulticam } from "./multicam.ts";
+import { runPrompt } from "./planner.ts";
+import { renderTimeline } from "./render.ts";
+import { ensureSfx } from "./sfx.ts";
+import { platformCapabilities, publish, startScheduler } from "./social.ts";
+import { DATA_DIR, db, DIRS, assetPath, getJob, id, save, startJob, urlFor } from "./store.ts";
+import { learnStyle } from "./style.ts";
+import { transcribe, transcriptionEnabled } from "./transcribe.ts";
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: "20mb" }));
+app.use("/files", express.static(DATA_DIR, { acceptRanges: true, maxAge: "1h" }));
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: DIRS.media,
+    filename: (_req, file, cb) => cb(null, `${id("m")}${path.extname(file.originalname).toLowerCase() || ".mp4"}`),
+  }),
+  limits: { fileSize: 8 * 1024 * 1024 * 1024 },
+});
+
+const sfxLib = await ensureSfx();
+if (!db.timeline) { db.timeline = emptyTimeline(); save(); }
+const ctx = () => ({ media: db.media, multicams: db.multicams });
+
+const wrap = (fn: (req: express.Request, res: express.Response) => Promise<unknown> | unknown) =>
+  (req: express.Request, res: express.Response) => {
+    Promise.resolve(fn(req, res)).catch((e: Error) => {
+      console.error(e);
+      res.status(400).json({ error: e.message });
+    });
+  };
+
+// ---------- state ----------
+app.get("/api/state", (_req, res) => {
+  res.json({
+    media: db.media, presets: db.presets, multicams: db.multicams, timeline: db.timeline,
+    accounts: db.accounts, posts: db.posts, sfx: sfxLib,
+    capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
+  });
+});
+app.get("/api/jobs/:id", (req, res) => {
+  const j = getJob(req.params.id);
+  j ? res.json(j) : res.status(404).json({ error: "No such job" });
+});
+
+// ---------- media ----------
+async function ingest(file: string, name: string): Promise<MediaAsset> {
+  const info = await probe(file);
+  const aid = path.basename(file, path.extname(file));
+  const thumbFile = path.join(DIRS.thumbs, `${aid}.jpg`);
+  await thumbnail(file, thumbFile, Math.min(1, info.duration / 3));
+  return { id: aid, name, url: urlFor(file), thumb: urlFor(thumbFile), ...info, createdAt: Date.now() };
+}
+
+function analyzeJob(asset: MediaAsset) {
+  return startJob("analyze", async (update) => {
+    asset.analysis = await analyze(assetPath(asset), asset.duration, asset.hasAudio, update);
+    save();
+    if (transcriptionEnabled() && asset.hasAudio) {
+      update(0.92, "Transcribing");
+      try { asset.transcript = await transcribe(assetPath(asset)); save(); } catch (e) { console.warn("transcribe:", (e as Error).message); }
+    }
+    return asset;
+  });
+}
+
+app.post("/api/media", upload.array("files", 20), wrap(async (req, res) => {
+  const files = (req.files as Express.Multer.File[]) ?? [];
+  const out: { asset: MediaAsset; jobId: string }[] = [];
+  for (const f of files) {
+    try {
+      const asset = await ingest(f.path, f.originalname);
+      db.media.push(asset);
+      out.push({ asset, jobId: analyzeJob(asset).id });
+    } catch (e) {
+      fs.rmSync(f.path, { force: true });
+      throw new Error(`${f.originalname}: ${(e as Error).message}`);
+    }
+  }
+  save();
+  res.json(out);
+}));
+
+app.post("/api/media/:id/analyze", wrap((req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a) throw new Error("No such media");
+  res.json({ jobId: analyzeJob(a).id });
+}));
+
+app.post("/api/media/:id/transcribe", wrap((req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a) throw new Error("No such media");
+  const job = startJob("transcribe", async (u) => {
+    u(0.2, "Transcribing");
+    a.transcript = await transcribe(assetPath(a));
+    if (db.timeline) buildCaptionCues(db.timeline, ctx());
+    save();
+    return a;
+  });
+  res.json({ jobId: job.id });
+}));
+
+app.delete("/api/media/:id", wrap((req, res) => {
+  const i = db.media.findIndex((m) => m.id === req.params.id);
+  if (i < 0) throw new Error("No such media");
+  const [a] = db.media.splice(i, 1);
+  fs.rmSync(assetPath(a), { force: true });
+  if (db.timeline) for (const t of db.timeline.tracks) t.items = t.items.filter((it) => !(it.type === "clip" && it.assetId === a.id));
+  save();
+  res.json({ ok: true });
+}));
+
+// ---------- reference videos -> presets ----------
+async function downloadLink(url: string, update: (p: number, m: string) => void) {
+  if (!/^https?:\/\//i.test(url)) throw new Error("That doesn't look like a link");
+  const rid = id("ref");
+  const tmpl = path.join(DIRS.refs, `${rid}.%(ext)s`);
+  update(0.02, "Downloading reference");
+  const r = await run("yt-dlp", [
+    "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
+    "--merge-output-format", "mp4", "--no-playlist", "--max-filesize", "1500M",
+    "--write-info-json", "-o", tmpl, "--print", "after_move:filepath", url,
+  ], (line) => {
+    const m = line.match(/(\d+(?:\.\d+)?)%/);
+    if (m) update(0.02 + (Number(m[1]) / 100) * 0.2, `Downloading ${m[1]}%`);
+  });
+  if (r.code !== 0) throw new Error("Couldn't download that link: " + r.stderr.split("\n").filter((l) => l.includes("ERROR")).join(" ").slice(0, 300));
+  const file = r.stdout.toString().trim().split("\n").pop()!;
+  let meta: { title?: string; uploader?: string } = {};
+  const infoFile = path.join(DIRS.refs, `${rid}.info.json`);
+  if (fs.existsSync(infoFile)) {
+    const j = JSON.parse(fs.readFileSync(infoFile, "utf8"));
+    meta = { title: j.title, uploader: j.uploader ?? j.channel ?? j.creator };
+    fs.rmSync(infoFile);
+  }
+  return { file, meta };
+}
+
+app.post("/api/references", upload.single("file"), wrap((req, res) => {
+  const { url, name, videoType, creator } = req.body as Record<string, string | undefined>;
+  const uploaded = req.file;
+  if (!url && !uploaded) throw new Error("Paste a link or upload a video");
+  const job = startJob("learn-style", async (update) => {
+    let file: string, meta: { title?: string; uploader?: string } = {};
+    if (uploaded) {
+      file = path.join(DIRS.refs, path.basename(uploaded.path));
+      fs.renameSync(uploaded.path, file);
+      meta.title = uploaded.originalname.replace(/\.[^.]+$/, "");
+    } else {
+      ({ file, meta } = await downloadLink(url!, update));
+    }
+    const info = await probe(file);
+    const analysis = await analyze(file, info.duration, info.hasAudio, (p, m) => update(0.25 + p * 0.6, m));
+    const learned = await learnStyle(file, analysis, info.width, info.height, meta, update);
+    const pid = id("preset");
+    const thumbFile = path.join(DIRS.thumbs, `${pid}.jpg`);
+    await thumbnail(file, thumbFile, Math.min(2, info.duration / 3));
+    const preset: Preset = {
+      id: pid,
+      name: name?.trim() || meta.title?.slice(0, 60) || "Untitled style",
+      videoType: videoType?.trim() || learned.videoType,
+      creator: creator?.trim() || meta.uploader || "Me",
+      source: uploaded ? { kind: "upload", ref: uploaded.originalname } : { kind: "url", ref: url! },
+      thumb: urlFor(thumbFile),
+      profile: learned.profile,
+      analyzedWithAI: learned.usedAI,
+      createdAt: Date.now(),
+    };
+    db.presets.push(preset);
+    save();
+    // keep only the analysis, not the reference file
+    if (process.env.STYLECUT_KEEP_REFS !== "1") fs.rmSync(file, { force: true });
+    return preset;
+  });
+  res.json({ jobId: job.id });
+}));
+
+app.put("/api/presets/:id", wrap((req, res) => {
+  const p = db.presets.find((x) => x.id === req.params.id);
+  if (!p) throw new Error("No such preset");
+  const { name, videoType, creator, profile } = req.body as Partial<Preset>;
+  Object.assign(p, { ...(name != null && { name }), ...(videoType != null && { videoType }), ...(creator != null && { creator }), ...(profile && { profile: { ...p.profile, ...profile } }) });
+  save();
+  res.json(p);
+}));
+app.post("/api/presets/:id/duplicate", wrap((req, res) => {
+  const p = db.presets.find((x) => x.id === req.params.id);
+  if (!p) throw new Error("No such preset");
+  const copy: Preset = { ...structuredClone(p), id: id("preset"), name: p.name + " (copy)", source: { kind: "manual", ref: p.id }, createdAt: Date.now() };
+  db.presets.push(copy);
+  save();
+  res.json(copy);
+}));
+app.delete("/api/presets/:id", wrap((req, res) => {
+  db.presets = db.presets.filter((x) => x.id !== req.params.id);
+  save();
+  res.json({ ok: true });
+}));
+
+// ---------- multicam ----------
+app.post("/api/multicam", wrap((req, res) => {
+  const { name, assetIds } = req.body as { name?: string; assetIds: string[] };
+  const assets = assetIds.map((aid) => db.media.find((m) => m.id === aid)).filter(Boolean) as MediaAsset[];
+  const job = startJob("multicam", async (u) => {
+    const g = await createMulticam(name || `Multicam ${db.multicams.length + 1}`, assets, u);
+    db.multicams.push(g);
+    save();
+    return g;
+  });
+  res.json({ jobId: job.id });
+}));
+app.put("/api/multicam/:id", wrap((req, res) => {
+  const g = db.multicams.find((x) => x.id === req.params.id);
+  if (!g) throw new Error("No such multicam");
+  Object.assign(g, req.body);
+  save();
+  res.json(g);
+}));
+app.delete("/api/multicam/:id", wrap((req, res) => {
+  db.multicams = db.multicams.filter((x) => x.id !== req.params.id);
+  save();
+  res.json({ ok: true });
+}));
+
+// ---------- timeline ----------
+app.put("/api/timeline", wrap((req, res) => {
+  db.timeline = req.body as Timeline;
+  save();
+  res.json({ ok: true });
+}));
+app.post("/api/timeline/append", wrap((req, res) => {
+  const tl = (req.body.timeline as Timeline) ?? db.timeline!;
+  appendSource(tl, req.body as { assetId?: string; multicamId?: string }, ctx());
+  db.timeline = tl;
+  save();
+  res.json(tl);
+}));
+app.post("/api/timeline/captions", wrap((req, res) => {
+  const tl = req.body.timeline as Timeline;
+  buildCaptionCues(tl, ctx());
+  db.timeline = tl;
+  save();
+  res.json(tl);
+}));
+
+app.post("/api/prompt", wrap((req, res) => {
+  const body = req.body as { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds?: string[]; playhead?: number };
+  if (!body.prompt?.trim()) throw new Error("Describe your editing idea first");
+  const job = startJob("prompt", async (u) => {
+    u(0.1, aiEnabled() ? "Claude is planning the edit" : "Applying rules");
+    const result = await runPrompt(
+      { prompt: body.prompt, timeline: body.timeline ?? db.timeline!, presets: db.presets, presetId: body.presetId, selectedItemIds: body.selectedItemIds ?? [], playhead: body.playhead ?? 0 },
+      ctx(),
+    );
+    db.timeline = result.timeline;
+    save();
+    return result;
+  });
+  res.json({ jobId: job.id });
+}));
+
+// ---------- clips ----------
+app.post("/api/clips", wrap((req, res) => {
+  const { assetId, minLen = 15, maxLen = 60, count = 5, prompt } = req.body as { assetId: string; minLen?: number; maxLen?: number; count?: number; prompt?: string };
+  const asset = db.media.find((m) => m.id === assetId);
+  if (!asset) throw new Error("Pick a video");
+  const job = startJob("clips", async (u) => {
+    if (!asset.analysis) { u(0.1, "Analyzing"); asset.analysis = await analyze(assetPath(asset), asset.duration, asset.hasAudio, (p, m) => u(p * 0.6, m)); save(); }
+    u(0.7, "Scoring moments");
+    return findClips(asset, { minLen, maxLen, count, prompt });
+  });
+  res.json({ jobId: job.id });
+}));
+
+// ---------- export ----------
+app.post("/api/export", wrap((req, res) => {
+  const { timeline, height, range } = req.body as { timeline?: Timeline; height?: number; range?: [number, number] };
+  const tl = timeline ?? db.timeline!;
+  const job = startJob("export", async (u) => {
+    const file = await renderTimeline(tl, ctx(), { height, range }, u);
+    return { url: urlFor(file), name: path.basename(file) };
+  });
+  res.json({ jobId: job.id });
+}));
+app.get("/api/exports", (_req, res) => {
+  const files = fs.readdirSync(DIRS.exports).filter((f) => f.endsWith(".mp4")).sort().reverse();
+  res.json(files.map((f) => ({ name: f, url: urlFor(path.join(DIRS.exports, f)) })));
+});
+
+// ---------- social ----------
+app.post("/api/accounts", wrap((req, res) => {
+  const { platform, handle } = req.body as Pick<SocialAccount, "platform" | "handle">;
+  if (!platform || !handle) throw new Error("Pick a platform and enter your handle");
+  const caps = platformCapabilities();
+  const acct: SocialAccount = { id: id("acct"), platform, handle: handle.trim(), mode: caps[platform] ? "api" : "reminder", connected: true, createdAt: Date.now() };
+  db.accounts.push(acct);
+  save();
+  res.json(acct);
+}));
+app.delete("/api/accounts/:id", wrap((req, res) => {
+  db.accounts = db.accounts.filter((a) => a.id !== req.params.id);
+  for (const p of db.posts) p.accountIds = p.accountIds.filter((a) => a !== req.params.id);
+  save();
+  res.json({ ok: true });
+}));
+app.post("/api/posts", wrap((req, res) => {
+  const b = req.body as Partial<ScheduledPost>;
+  const post: ScheduledPost = {
+    id: id("post"), accountIds: b.accountIds ?? [], title: b.title ?? "", caption: b.caption ?? "", hashtags: b.hashtags ?? [],
+    videoUrl: b.videoUrl, scheduledAt: b.scheduledAt ?? Date.now() + 3600_000, status: b.status === "draft" ? "draft" : "scheduled",
+    log: [`${new Date().toISOString()} Created`], createdAt: Date.now(),
+  };
+  db.posts.push(post);
+  save();
+  res.json(post);
+}));
+app.put("/api/posts/:id", wrap((req, res) => {
+  const p = db.posts.find((x) => x.id === req.params.id);
+  if (!p) throw new Error("No such post");
+  const { log: _l, id: _i, ...rest } = req.body as Partial<ScheduledPost>;
+  Object.assign(p, rest);
+  save();
+  res.json(p);
+}));
+app.post("/api/posts/:id/publish", wrap(async (req, res) => {
+  const p = db.posts.find((x) => x.id === req.params.id);
+  if (!p) throw new Error("No such post");
+  await publish(p);
+  res.json(p);
+}));
+app.delete("/api/posts/:id", wrap((req, res) => {
+  db.posts = db.posts.filter((x) => x.id !== req.params.id);
+  save();
+  res.json({ ok: true });
+}));
+
+// ---------- web app (production build) ----------
+const webDist = path.resolve(process.cwd(), "../web/dist");
+if (fs.existsSync(webDist)) {
+  app.use(express.static(webDist));
+  app.get(/^(?!\/api|\/files).*/, (_req, res) => res.sendFile(path.join(webDist, "index.html")));
+}
+
+startScheduler();
+const PORT = Number(process.env.PORT ?? 8787);
+app.listen(PORT, () => {
+  console.log(`Stylecut server on http://localhost:${PORT}  (AI: ${aiEnabled() ? "on" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
+});
