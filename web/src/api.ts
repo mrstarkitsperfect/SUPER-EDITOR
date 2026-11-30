@@ -1,0 +1,76 @@
+import type {
+  ClipSuggestion, EditResult, Job, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, Timeline,
+} from '../../shared/types'
+
+export interface SfxInfo { id: string; label: string; duration: number; url: string }
+
+export interface AppState {
+  media: MediaAsset[]
+  presets: Preset[]
+  multicams: MulticamGroup[]
+  timeline: Timeline
+  accounts: SocialAccount[]
+  posts: ScheduledPost[]
+  sfx: SfxInfo[]
+  capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
+}
+
+async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method }
+  if (body instanceof FormData) init.body = body
+  else if (body !== undefined) {
+    init.body = JSON.stringify(body)
+    init.headers = { 'content-type': 'application/json' }
+  }
+  const res = await fetch(url, init)
+  const j = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((j as { error?: string }).error ?? `Request failed (${res.status})`)
+  return j as T
+}
+
+export const api = {
+  state: () => req<AppState>('GET', '/api/state'),
+  upload: (files: File[]) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return req<{ asset: MediaAsset; jobId: string }[]>('POST', '/api/media', fd)
+  },
+  deleteMedia: (id: string) => req('DELETE', `/api/media/${id}`),
+  transcribe: (id: string) => req<{ jobId: string }>('POST', `/api/media/${id}/transcribe`),
+  learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }) => {
+    const fd = new FormData()
+    for (const [k, v] of Object.entries(fields)) if (v) fd.append(k, v as string | Blob)
+    return req<{ jobId: string }>('POST', '/api/references', fd)
+  },
+  updatePreset: (id: string, patch: Partial<Preset>) => req<Preset>('PUT', `/api/presets/${id}`, patch),
+  duplicatePreset: (id: string) => req<Preset>('POST', `/api/presets/${id}/duplicate`),
+  deletePreset: (id: string) => req('DELETE', `/api/presets/${id}`),
+  createMulticam: (assetIds: string[], name?: string) => req<{ jobId: string }>('POST', '/api/multicam', { assetIds, name }),
+  deleteMulticam: (id: string) => req('DELETE', `/api/multicam/${id}`),
+  saveTimeline: (tl: Timeline) => req('PUT', '/api/timeline', tl),
+  append: (timeline: Timeline, src: { assetId?: string; multicamId?: string }) => req<Timeline>('POST', '/api/timeline/append', { timeline, ...src }),
+  captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
+  prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
+  clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
+  exportVideo: (timeline: Timeline, height = 1080) => req<{ jobId: string }>('POST', '/api/export', { timeline, height }),
+  exports: () => req<{ name: string; url: string }[]>('GET', '/api/exports'),
+  addAccount: (platform: SocialAccount['platform'], handle: string) => req<SocialAccount>('POST', '/api/accounts', { platform, handle }),
+  deleteAccount: (id: string) => req('DELETE', `/api/accounts/${id}`),
+  createPost: (p: Partial<ScheduledPost>) => req<ScheduledPost>('POST', '/api/posts', p),
+  updatePost: (id: string, p: Partial<ScheduledPost>) => req<ScheduledPost>('PUT', `/api/posts/${id}`, p),
+  publishPost: (id: string) => req<ScheduledPost>('POST', `/api/posts/${id}/publish`),
+  deletePost: (id: string) => req('DELETE', `/api/posts/${id}`),
+  job: <T>(id: string) => req<Job<T>>('GET', `/api/jobs/${id}`),
+}
+
+export async function waitJob<T>(id: string, onProgress?: (p: number, msg: string) => void): Promise<T> {
+  for (;;) {
+    const j = await api.job<T>(id)
+    onProgress?.(j.progress, j.message)
+    if (j.status === 'done') return j.result as T
+    if (j.status === 'error') throw new Error(j.error ?? 'Job failed')
+    await new Promise((r) => setTimeout(r, 700))
+  }
+}
+
+export type { ClipSuggestion, EditResult }

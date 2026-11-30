@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ClipItem, ClipSuggestion, EditResult, Region, Timeline } from '../../shared/types'
+import { api, waitJob, type AppState } from './api'
+import { Inspector } from './components/Inspector'
+import { MediaBin } from './components/MediaBin'
+import { MulticamStrip } from './components/MulticamStrip'
+import { Preview } from './components/Preview'
+import { PromptBox } from './components/PromptBox'
+import { TimelineView } from './components/TimelineView'
+import { ClipsPage } from './pages/ClipsPage'
+import { SchedulePage } from './pages/SchedulePage'
+import { StylesPage } from './pages/StylesPage'
+import { deleteItems, duration, ensureTrack, itemAt, splitAt, uid } from './timeline'
+
+type Tab = 'edit' | 'clips' | 'styles' | 'schedule'
+interface Toast { id: number; msg: string; kind: 'error' | 'ok' | 'info' }
+
+export default function App() {
+  const [state, setState] = useState<AppState | null>(null)
+  const [tab, setTab] = useState<Tab>('edit')
+  const [tl, setTl] = useState<Timeline | null>(null)
+  const [past, setPast] = useState<Timeline[]>([])
+  const [future, setFuture] = useState<Timeline[]>([])
+  const [playhead, setPlayhead] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const [progress, setProgress] = useState<Record<string, string>>({})
+  const [promptBusy, setPromptBusy] = useState<string | null>(null)
+  const [promptResult, setPromptResult] = useState<EditResult | null>(null)
+  const [exporting, setExporting] = useState<string | null>(null)
+  const [exported, setExported] = useState<{ url: string; name: string } | null>(null)
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const [drawing, setDrawing] = useState(false)
+  const [regions, setRegions] = useState<Region[]>([])
+  const [history, setHistory] = useState<{ prompt: string; explanation: string[] }[]>([])
+  const readyPosts = useRef<Set<string> | null>(null)
+
+  const notify = useCallback((msg: string, kind: Toast['kind'] = 'info') => {
+    const id = Date.now() + Math.random()
+    setToasts((t) => [...t, { id, msg, kind }])
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 7000 : 3500)
+  }, [])
+
+  const refresh = useCallback(async () => {
+    const s = await api.state()
+    setState(s)
+    setTl((cur) => cur ?? s.timeline)
+    // tell the user when a scheduled post is ready to go out
+    const ready = new Set(s.posts.filter((p) => p.status === 'ready').map((p) => p.id))
+    if (readyPosts.current) {
+      for (const p of s.posts) {
+        if (ready.has(p.id) && !readyPosts.current.has(p.id)) {
+          notify(`Time to post "${p.title || 'your video'}". Open Schedule to download it and copy the caption.`, 'ok')
+          if ('Notification' in window && Notification.permission === 'granted') new Notification('Stylecut: time to post', { body: p.title || p.caption })
+        }
+      }
+    }
+    readyPosts.current = ready
+  }, [notify])
+
+  useEffect(() => {
+    void refresh().catch((e) => notify(`Can't reach the Stylecut server: ${(e as Error).message}`, 'error'))
+    const iv = setInterval(() => void refresh().catch(() => {}), 30_000)
+    return () => clearInterval(iv)
+  }, [refresh, notify])
+
+  // persist timeline edits (debounced)
+  useEffect(() => {
+    if (!tl) return
+    const t = setTimeout(() => void api.saveTimeline(tl).catch(() => {}), 600)
+    return () => clearTimeout(t)
+  }, [tl])
+
+  const change = useCallback((fn: (d: Timeline) => void, commit = true) => {
+    setTl((cur) => {
+      if (!cur) return cur
+      const draft = structuredClone(cur)
+      fn(draft)
+      if (commit) {
+        setPast((p) => [...p.slice(-80), cur])
+        setFuture([])
+      }
+      return draft
+    })
+  }, [])
+
+  const replaceTimeline = useCallback((next: Timeline) => {
+    setTl((cur) => {
+      if (cur) setPast((p) => [...p.slice(-80), cur])
+      setFuture([])
+      return next
+    })
+  }, [])
+
+  const undo = useCallback(() => {
+    setPast((p) => {
+      if (!p.length) return p
+      setTl((cur) => { if (cur) setFuture((f) => [cur, ...f]); return p[p.length - 1] })
+      return p.slice(0, -1)
+    })
+  }, [])
+  const redo = useCallback(() => {
+    setFuture((f) => {
+      if (!f.length) return f
+      setTl((cur) => { if (cur) setPast((p) => [...p, cur]); return f[0] })
+      return f.slice(1)
+    })
+  }, [])
+
+  const sources = { media: state?.media ?? [], multicams: state?.multicams ?? [] }
+  const v1 = tl?.tracks.find((t) => t.id === 'V1')
+  const clipUnder = v1 ? (itemAt(v1, playhead) as ClipItem | undefined) : undefined
+  const mcGroup = clipUnder?.multicamId ? sources.multicams.find((g) => g.id === clipUnder.multicamId) : undefined
+
+  const switchAngle = useCallback((angle: number) => {
+    if (!clipUnder?.multicamId) return
+    change((d) => {
+      const v = d.tracks.find((t) => t.id === 'V1')!
+      const cur = itemAt(v, playhead)
+      if (!cur || cur.type !== 'clip') return
+      // cut at the playhead and switch everything after it (until the next cut) to the new angle
+      const rightId = playhead - cur.start > 0.1 ? splitAt(d, 'V1', playhead) : cur.id
+      const right = v.items.find((i) => i.id === rightId)
+      if (right?.type === 'clip') right.angle = angle
+    })
+  }, [clipUnder, playhead, change])
+
+  // keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tab !== 'edit' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.key === ' ') { e.preventDefault(); setPlaying((p) => !p) }
+      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
+      else if (e.key === 's' || e.key === 'S') {
+        change((d) => {
+          const tracks = selected.length ? d.tracks.filter((t) => t.items.some((i) => selected.includes(i.id))).map((t) => t.id) : ['V1']
+          tracks.forEach((tid) => splitAt(d, tid, playhead))
+        })
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selected.length) {
+        change((d) => deleteItems(d, new Set(selected)))
+        setSelected([])
+      } else if (/^[1-9]$/.test(e.key) && mcGroup && Number(e.key) <= mcGroup.angles.length) {
+        switchAngle(Number(e.key) - 1)
+      } else if (e.key === 'ArrowLeft') setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / 30)))
+      else if (e.key === 'ArrowRight') setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / 30))
+      else if (e.key === 'Home') setPlayhead(0)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [tab, selected, playhead, change, undo, redo, mcGroup, switchAngle])
+
+  // ---------- actions ----------
+  const upload = async (files: File[]) => {
+    if (!files.length) return
+    notify(`Importing ${files.length} file${files.length > 1 ? 's' : ''}…`)
+    try {
+      const res = await api.upload(files)
+      await refresh()
+      for (const { asset, jobId } of res) {
+        setProgress((p) => ({ ...p, [asset.id]: 'analyzing' }))
+        waitJob(jobId, (_p, m) => setProgress((p) => ({ ...p, [asset.id]: m.toLowerCase() })))
+          .then(() => refresh())
+          .catch((e) => notify(`${asset.name}: ${(e as Error).message}`, 'error'))
+          .finally(() => setProgress((p) => { const n = { ...p }; delete n[asset.id]; return n }))
+      }
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    }
+  }
+
+  const append = async (src: { assetId?: string; multicamId?: string }) => {
+    if (!tl) return
+    replaceTimeline(await api.append(tl, src))
+  }
+
+  const dropOnTimeline = (data: { assetId?: string; multicamId?: string; sfx?: string }, trackId: string, time: number) => {
+    if (data.sfx) {
+      const info = state?.sfx.find((s) => s.id === data.sfx)
+      change((d) => {
+        const tr = trackId.startsWith('A') && trackId !== 'A1' ? ensureTrack(d, trackId) : ensureTrack(d, 'A2')
+        tr.items.push({ id: uid(), type: 'sfx', start: Math.round(time * 100) / 100, duration: info?.duration ?? 1, sound: data.sfx!, volume: 1 })
+      })
+    } else void append(data)
+  }
+
+  const runPrompt = async (prompt: string, presetId?: string) => {
+    if (!tl) return
+    setPromptBusy('Sending')
+    setPromptResult(null)
+    try {
+      const { jobId } = await api.prompt({ prompt, timeline: tl, presetId, selectedItemIds: selected, playhead, regions, history })
+      const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
+      replaceTimeline(r.timeline)
+      setPromptResult(r)
+      setHistory((h) => [...h.slice(-5), { prompt, explanation: r.explanation }])
+      setRegions([])
+      setDrawing(false)
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    } finally {
+      setPromptBusy(null)
+    }
+  }
+
+  const applyPreset = async (presetId: string) => {
+    setTab('edit')
+    await runPrompt('Apply this preset to the whole timeline', presetId)
+  }
+
+  const createMulticam = async (ids: string[]) => {
+    notify('Syncing angles by audio…')
+    try {
+      const { jobId } = await api.createMulticam(ids)
+      await waitJob(jobId)
+      await refresh()
+      notify('Multicam ready. Add it to the timeline, then press 1–9 while playing to cut between angles.', 'ok')
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+
+  const openClip = (c: ClipSuggestion, vertical: boolean) => {
+    if (!tl) return
+    const next = structuredClone(tl)
+    next.tracks.forEach((t) => { t.items = [] })
+    ensureTrack(next, 'V1').items.push({ id: uid(), type: 'clip', start: 0, duration: c.end - c.start, srcIn: c.start, zoom: 1, volume: 1, assetId: c.assetId, multicamId: c.multicamId })
+    if (vertical) { next.aspect = '9:16'; next.captions = { style: 'bold-pop', position: 'center' } }
+    next.captionCues = []
+    replaceTimeline(next)
+    setPlayhead(0)
+    setTab('edit')
+    void api.captions(next).then((withCues) => setTl(withCues)).catch(() => {})
+    notify(`Opened "${c.title}". Use the prompt box to style it.`, 'ok')
+  }
+
+  const doExport = async () => {
+    if (!tl) return
+    setExporting('Starting')
+    setExported(null)
+    try {
+      const { jobId } = await api.exportVideo(tl)
+      const r = await waitJob<{ url: string; name: string }>(jobId, (_p, m) => setExporting(m))
+      setExported(r)
+      notify('Export finished', 'ok')
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    } finally {
+      setExporting(null)
+    }
+  }
+
+  if (!state || !tl) {
+    return <div className="loading"><div className="logo big">Stylecut</div><p>Connecting to the server…</p></div>
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="logo">
+          <svg viewBox="0 0 32 32" width="22" height="22"><path d="M5 23 L12 9 L17 18 L21 12 L27 23" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          Stylecut
+        </div>
+        <nav className="tabs">
+          {(['edit', 'clips', 'styles', 'schedule'] as Tab[]).map((t) => (
+            <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
+              {t === 'edit' ? 'Edit' : t === 'clips' ? 'Auto clips' : t === 'styles' ? 'Styles' : 'Schedule'}
+            </button>
+          ))}
+        </nav>
+        <div className="top-right">
+          <span className={`status-dot ${state.capabilities.ai ? 'on' : ''}`} title={state.capabilities.ai ? 'Claude is connected' : 'Set ANTHROPIC_API_KEY on the server to enable AI'}>{state.capabilities.ai ? 'AI on' : 'AI off'}</span>
+          <button className="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)">↶</button>
+          <button className="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)">↷</button>
+          {exported && <a className="button ghost" href={exported.url} download={exported.name}>Download</a>}
+          <button className="primary" onClick={doExport} disabled={!!exporting || !duration(tl)}>{exporting ?? 'Export'}</button>
+        </div>
+      </header>
+
+      {tab === 'edit' && (
+        <main className="editor">
+          <MediaBin
+            media={state.media}
+            multicams={state.multicams}
+            sfx={state.sfx}
+            progress={progress}
+            transcriptionOn={state.capabilities.transcription}
+            onUpload={upload}
+            onAppend={append}
+            onDelete={async (id) => { await api.deleteMedia(id); setTl(null); await refresh() }}
+            onTranscribe={async (id) => {
+              setProgress((p) => ({ ...p, [id]: 'transcribing' }))
+              try { const { jobId } = await api.transcribe(id); await waitJob(jobId); await refresh(); if (tl) setTl(await api.captions(tl)) } catch (e) { notify((e as Error).message, 'error') }
+              setProgress((p) => { const n = { ...p }; delete n[id]; return n })
+            }}
+            onCreateMulticam={createMulticam}
+            onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
+          />
+          <section className="center">
+            <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />
+            <div className="transport">
+              <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
+              <button className="play" onClick={() => setPlaying((p) => !p)} title="Play/pause (Space)">{playing ? '❚❚' : '▶'}</button>
+              <span className="muted">{tl.aspect}{tl.appliedPresetId ? ` · ${state.presets.find((p) => p.id === tl.appliedPresetId)?.name ?? ''}` : ''}</span>
+            </div>
+            {mcGroup && clipUnder && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} />}
+            <PromptBox
+              presets={state.presets}
+              selectedCount={selected.length}
+              busy={promptBusy}
+              aiOn={state.capabilities.ai}
+              result={promptResult}
+              onSubmit={runPrompt}
+              onAttach={upload}
+              drawing={drawing}
+              regionCount={regions.length}
+              onToggleDraw={() => { setPlaying(false); setDrawing((d) => !d) }}
+              onClearRegions={() => setRegions([])}
+            />
+          </section>
+          <Inspector timeline={tl} selected={selected} multicams={state.multicams} sfx={state.sfx} onChange={change} />
+          <TimelineView
+            timeline={tl}
+            sources={sources}
+            playhead={playhead}
+            selected={selected}
+            onSeek={(t) => { setPlaying(false); setPlayhead(t) }}
+            onSelect={setSelected}
+            onChange={change}
+            onDropMedia={dropOnTimeline}
+          />
+        </main>
+      )}
+      {tab === 'clips' && <ClipsPage media={state.media} aiOn={state.capabilities.ai} onOpen={openClip} notify={notify} />}
+      {tab === 'styles' && <StylesPage presets={state.presets} aiOn={state.capabilities.ai} onChanged={refresh} onApply={applyPreset} notify={notify} />}
+      {tab === 'schedule' && (
+        <SchedulePage
+          accounts={state.accounts}
+          posts={state.posts}
+          platforms={state.capabilities.platforms}
+          onChanged={() => { if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission(); void refresh() }}
+          notify={notify}
+        />
+      )}
+
+      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`}>{t.msg}</div>)}</div>
+    </div>
+  )
+}

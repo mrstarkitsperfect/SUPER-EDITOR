@@ -1,0 +1,161 @@
+import { spawn } from "node:child_process";
+import type { Analysis, Range } from "../../shared/types.ts";
+
+export interface RunResult {
+  code: number;
+  stdout: Buffer;
+  stderr: string;
+}
+
+export function run(cmd: string, args: string[], onStderr?: (line: string) => void): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    let err = "";
+    p.stdout.on("data", (d: Buffer) => out.push(d));
+    p.stderr.on("data", (d: Buffer) => {
+      const s = d.toString();
+      err += s;
+      if (err.length > 4_000_000) err = err.slice(-2_000_000);
+      if (onStderr) s.split(/\r?\n/).forEach((l) => l && onStderr(l));
+    });
+    p.on("error", reject);
+    p.on("close", (code) => resolve({ code: code ?? 1, stdout: Buffer.concat(out), stderr: err }));
+  });
+}
+
+export interface ProbeInfo {
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+}
+
+export async function probe(file: string): Promise<ProbeInfo> {
+  const r = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]);
+  if (r.code !== 0) throw new Error("ffprobe failed: " + r.stderr.slice(-500));
+  const j = JSON.parse(r.stdout.toString());
+  const v = j.streams.find((s: any) => s.codec_type === "video");
+  const a = j.streams.find((s: any) => s.codec_type === "audio");
+  if (!v) throw new Error("No video stream found");
+  const [n, d] = String(v.avg_frame_rate || v.r_frame_rate || "30/1").split("/").map(Number);
+  let width = v.width;
+  let height = v.height;
+  const rot = Number(v.tags?.rotate ?? v.side_data_list?.find((s: any) => s.rotation != null)?.rotation ?? 0);
+  if (Math.abs(rot) === 90 || Math.abs(rot) === 270) [width, height] = [height, width];
+  return {
+    duration: Number(j.format.duration ?? v.duration ?? 0),
+    width,
+    height,
+    fps: d ? n / d : 30,
+    hasAudio: !!a,
+  };
+}
+
+export async function thumbnail(file: string, out: string, at: number): Promise<void> {
+  await run("ffmpeg", ["-y", "-ss", String(Math.max(0, at)), "-i", file, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "4", out]);
+}
+
+export async function frameJpeg(file: string, at: number, width = 512, vf?: string): Promise<Buffer> {
+  const r = await run("ffmpeg", [
+    "-v", "error", "-ss", String(Math.max(0, at)), "-i", file, "-frames:v", "1",
+    "-vf", vf ?? `scale=${width}:-2`, "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1",
+  ]);
+  return r.stdout;
+}
+
+/** Hard-cut timestamps via the scene score filter. */
+export async function detectScenes(file: string, threshold = 0.3): Promise<number[]> {
+  const r = await run("ffmpeg", [
+    "-hide_banner", "-i", file, "-an",
+    "-vf", `scale=320:-2,select='gt(scene,${threshold})',showinfo`,
+    "-f", "null", "-",
+  ]);
+  const times: number[] = [];
+  for (const m of r.stderr.matchAll(/pts_time:([0-9.]+)/g)) times.push(Number(m[1]));
+  // de-duplicate cuts closer than 0.25s (flashes)
+  return times.filter((t, i) => i === 0 || t - times[i - 1] > 0.25);
+}
+
+export async function detectSilences(file: string, noiseDb = -32, minDur = 0.35): Promise<Range[]> {
+  const r = await run("ffmpeg", ["-hide_banner", "-i", file, "-vn", "-af", `silencedetect=noise=${noiseDb}dB:d=${minDur}`, "-f", "null", "-"]);
+  const out: Range[] = [];
+  let start: number | null = null;
+  for (const line of r.stderr.split("\n")) {
+    const s = line.match(/silence_start: (-?[0-9.]+)/);
+    const e = line.match(/silence_end: ([0-9.]+)/);
+    if (s) start = Math.max(0, Number(s[1]));
+    if (e && start != null) {
+      out.push({ start, end: Number(e[1]) });
+      start = null;
+    }
+  }
+  return out;
+}
+
+export async function loudness(file: string): Promise<number | null> {
+  const r = await run("ffmpeg", ["-hide_banner", "-i", file, "-vn", "-af", "ebur128", "-f", "null", "-"]);
+  const m = [...r.stderr.matchAll(/I:\s+(-?[0-9.]+) LUFS/g)].pop();
+  return m ? Number(m[1]) : null;
+}
+
+/** Mono PCM at `rate` Hz as Float32. */
+export async function pcm(file: string, rate: number, maxSeconds?: number): Promise<Float32Array> {
+  const args = ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", String(rate)];
+  if (maxSeconds) args.push("-t", String(maxSeconds));
+  args.push("-f", "f32le", "pipe:1");
+  const r = await run("ffmpeg", args);
+  const buf = r.stdout;
+  return new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
+}
+
+/** RMS envelope with `perSecond` samples per second. */
+export async function envelope(file: string, perSecond = 10, maxSeconds?: number): Promise<number[]> {
+  const rate = 8000;
+  const samples = await pcm(file, rate, maxSeconds);
+  const hop = Math.floor(rate / perSecond);
+  const env: number[] = [];
+  for (let i = 0; i + hop <= samples.length; i += hop) {
+    let s = 0;
+    for (let j = i; j < i + hop; j++) s += samples[j] * samples[j];
+    env.push(Math.sqrt(s / hop));
+  }
+  return env;
+}
+
+export async function colorStats(file: string, duration: number): Promise<{ brightness: number; saturation: number; warmth: number }> {
+  // sample ~40 frames spread across the clip
+  const fps = Math.min(2, 40 / Math.max(1, duration));
+  const r = await run("ffmpeg", [
+    "-hide_banner", "-i", file, "-an",
+    "-vf", `fps=${fps.toFixed(4)},scale=160:-2,signalstats,metadata=print`,
+    "-f", "null", "-",
+  ]);
+  const avg = (key: string) => {
+    const vals = [...r.stderr.matchAll(new RegExp(`lavfi\\.signalstats\\.${key}=([0-9.]+)`, "g"))].map((m) => Number(m[1]));
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+  };
+  return { brightness: avg("YAVG"), saturation: avg("SATAVG"), warmth: avg("VAVG") - 128 };
+}
+
+export async function analyze(file: string, duration: number, hasAudio: boolean, onProgress?: (p: number, msg: string) => void): Promise<Analysis> {
+  onProgress?.(0.05, "Detecting cuts");
+  const scenes = await detectScenes(file);
+  onProgress?.(0.4, "Measuring color");
+  const color = await colorStats(file, duration);
+  let silences: Range[] = [];
+  let loud: number | null = null;
+  let env: number[] = [];
+  if (hasAudio) {
+    onProgress?.(0.6, "Finding pauses");
+    silences = await detectSilences(file);
+    onProgress?.(0.75, "Measuring loudness");
+    loud = await loudness(file);
+    onProgress?.(0.85, "Reading audio energy");
+    const raw = await envelope(file, 10);
+    const max = Math.max(1e-6, ...raw);
+    env = raw.map((v) => Math.round((v / max) * 1000) / 1000);
+  }
+  return { duration, scenes, silences, loudness: loud, envelope: env, ...color };
+}
