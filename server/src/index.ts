@@ -514,7 +514,7 @@ process.on("unhandledRejection", (e) => console.error("Unexpected rejection (ser
 startScheduler();
 const PORT = Number(process.env.PORT ?? 8787);
 const server = app.listen(PORT, () => {
-  console.log(`Stylecut server on http://localhost:${PORT}  (AI: ${aiEnabled() ? "on" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
+  console.log(`Stark Choppa server on http://localhost:${PORT}  (AI: ${aiEnabled() ? "on" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
 });
 // Node cuts off requests after 5 minutes by default, which kills big uploads partway through.
 server.requestTimeout = 0;

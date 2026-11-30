@@ -86,7 +86,7 @@ export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notif
       <div className="styles-left">
       <section className="card learn">
         <h2>Learn a style</h2>
-        <p className="muted">Give Stylecut a video whose editing you like. It measures the pacing, pauses, punch-ins, color and framing{aiOn ? ', and Claude studies it shot by shot (hook, captions, text, sounds, effects, and why each one keeps people watching),' : ''} then saves it as a preset you can apply to your own footage.</p>
+        <p className="muted">Give Stark Choppa a video whose editing you like. It measures the pacing, pauses, punch-ins, color and framing{aiOn ? ', and Claude studies it shot by shot (hook, captions, text, sounds, effects, and why each one keeps people watching),' : ''} then saves it as a preset you can apply to your own footage.</p>
         <div className="seg">
           <button className={mode === 'link' ? 'on' : ''} onClick={() => setMode('link')}>Paste a link</button>
           <button className={mode === 'upload' ? 'on' : ''} onClick={() => setMode('upload')}>Upload a file</button>
@@ -110,7 +110,7 @@ export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notif
       </section>
 
       <section className="card memory">
-        <h2>What Stylecut has learned</h2>
+        <h2>What Stark Choppa has learned</h2>
         <p className="muted">
           Every reference you study and every export you approve teaches the editor your taste. These rules go into every edit.
           {` ${learnings.examples.filter((e) => e.kind === 'reference').length} references studied · ${learnings.approvedCount} approved edits.`}

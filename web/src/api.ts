@@ -42,7 +42,7 @@ function sendOnce<T>(url: string, body: FormData, onProgress?: (f: number) => vo
     xhr.open('POST', url)
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
     xhr.upload.onload = () => onProgress?.(1)
-    xhr.onerror = () => reject(Object.assign(new Error("Upload failed: can't reach the Stylecut server. Is `npm run dev` still running?"), { network: true }))
+    xhr.onerror = () => reject(Object.assign(new Error("Upload failed: can't reach the Stark Choppa server. Is `npm run dev` still running?"), { network: true }))
     xhr.onload = () => {
       let j: unknown = {}
       try { j = JSON.parse(xhr.responseText) } catch { /* not json */ }

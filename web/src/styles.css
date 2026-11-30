@@ -65,7 +65,7 @@ h3 { font-size: 14px; margin: 0 0 8px; }
 h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 16px 0 6px; }
 
 .loading { height: 100%; display: grid; place-content: center; text-align: center; color: var(--muted); }
-.logo { display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: -.02em; font-size: 16px; color: var(--accent); }
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: -.02em; font-size: 16px; white-space: nowrap; color: var(--accent); }
 .logo.big { font-size: 34px; justify-content: center; }
 
 /* ---------- app shell ---------- */

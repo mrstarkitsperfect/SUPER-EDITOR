@@ -123,7 +123,7 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
 
   return askStructured(Plan, {
     effort: "medium",
-    system: `You are the planning brain of Stylecut, a prompt-driven video editor. Convert the user's request into a list of operations on a multi-track timeline.
+    system: `You are the planning brain of Stark Choppa, a prompt-driven video editor. Convert the user's request into a list of operations on a multi-track timeline.
 
 Tracks: V1 is the main cut (source clips). V2+ draw on top (text, counters, flashes). A1 holds the clip audio; A2+ hold sound effects. Put new items on the track the user names; otherwise text on V2, flashes on V3, sfx on A2.
 

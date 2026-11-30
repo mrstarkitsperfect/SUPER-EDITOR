@@ -247,7 +247,7 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
   const script = path.join(DIRS.tmp, `${id("fg")}.txt`);
   fs.writeFileSync(script, filters.join(";\n"));
   tmpFiles.push(script);
-  const out = path.join(DIRS.exports, `stylecut-${new Date().toISOString().replace(/[:.]/g, "-")}.mp4`);
+  const out = path.join(DIRS.exports, `stark-choppa-${new Date().toISOString().replace(/[:.]/g, "-")}.mp4`);
   args.push("-filter_complex_script", script, "-map", "[vout]", "-map", "[aout]");
   if (opts.range) args.push("-ss", n(opts.range[0]), "-to", n(opts.range[1]));
   args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", n(total), out);

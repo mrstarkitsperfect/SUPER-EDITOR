@@ -66,7 +66,7 @@ export default function App() {
       for (const p of s.posts) {
         if (ready.has(p.id) && !readyPosts.current.has(p.id)) {
           notify(`Time to post "${p.title || 'your video'}". Open Schedule to download it and copy the caption.`, 'ok')
-          if ('Notification' in window && Notification.permission === 'granted') new Notification('Stylecut: time to post', { body: p.title || p.caption })
+          if ('Notification' in window && Notification.permission === 'granted') new Notification('Stark Choppa: time to post', { body: p.title || p.caption })
         }
       }
     }
@@ -74,7 +74,7 @@ export default function App() {
   }, [notify])
 
   useEffect(() => {
-    void refresh().catch((e) => notify(`Can't reach the Stylecut server: ${(e as Error).message}`, 'error'))
+    void refresh().catch((e) => notify(`Can't reach the Stark Choppa server: ${(e as Error).message}`, 'error'))
     const iv = setInterval(() => void refresh().catch(() => {}), 30_000)
     return () => clearInterval(iv)
   }, [refresh, notify])
@@ -348,7 +348,7 @@ export default function App() {
   }
 
   if (!state || !tl) {
-    return <div className="loading"><div className="logo big">Stylecut</div><p>Connecting to the server…</p></div>
+    return <div className="loading"><div className="logo big">Stark Choppa</div><p>Connecting to the server…</p></div>
   }
 
   return (
@@ -356,7 +356,7 @@ export default function App() {
       <header className="topbar">
         <div className="logo">
           <svg viewBox="0 0 32 32" width="22" height="22"><path d="M5 23 L12 9 L17 18 L21 12 L27 23" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          Stylecut
+          Stark Choppa
         </div>
         <nav className="tabs">
           {(['edit', 'clips', 'styles', 'schedule'] as Tab[]).map((t) => (

@@ -1,4 +1,4 @@
-// Types shared by the Stylecut server and web app.
+// Types shared by the Stark Choppa server and web app.
 
 export interface Range {
   start: number;
