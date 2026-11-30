@@ -177,7 +177,7 @@ export async function pcmRange(file: string, rate: number, start: number, dur: n
 }
 
 /** Recording start from the file's timecode (or creation time), in seconds since midnight / epoch. */
-export async function startStamp(file: string): Promise<{ timecode?: number; created?: number }> {
+export async function startStamp(file: string): Promise<{ timecode?: number; created?: number; device?: string }> {
   const r = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]);
   if (r.code !== 0) return {};
   const j = JSON.parse(r.stdout.toString());
@@ -185,7 +185,13 @@ export async function startStamp(file: string): Promise<{ timecode?: number; cre
   const v = (j.streams ?? []).find((s: any) => s.codec_type === "video");
   const [n, d] = String(v?.avg_frame_rate || v?.r_frame_rate || "30/1").split("/").map(Number);
   const fps = d ? n / d : 30;
-  const out: { timecode?: number; created?: number } = {};
+  const out: { timecode?: number; created?: number; device?: string } = {};
+  // what recorded it: make/model tags when the camera writes them, else encoder + picture format
+  const tag = (...keys: string[]) => { for (const t of tags) for (const k of keys) { const v = t[k] ?? t[k.toLowerCase()]; if (typeof v === "string" && v.trim()) return v.trim(); } return ""; };
+  const model = [tag("com.apple.quicktime.make", "make"), tag("com.apple.quicktime.model", "model")].filter(Boolean).join(" ");
+  const enc = tag("encoder", "handler_name", "major_brand");
+  const a = (j.streams ?? []).find((s: any) => s.codec_type === "audio");
+  out.device = [model || enc, v ? `${v.codec_name} ${v.width}x${v.height}@${Math.round(fps)}` : `audio ${a?.codec_name ?? ""} ${a?.sample_rate ?? ""}/${a?.channels ?? ""}`].join(" | ");
   for (const t of tags) {
     const tc = t.timecode ?? t.TIMECODE;
     const m = typeof tc === "string" && tc.match(/^(\d+):(\d+):(\d+)[:;.](\d+)$/);
@@ -214,7 +220,7 @@ export async function envelope(file: string, perSecond = 10, maxSeconds?: number
  * Mean-square energy per `hop` samples of mono audio at `rate` Hz, streamed so an hour-long file
  * never sits in memory. `filter` is an optional ffmpeg audio filter run first.
  */
-export function energyFrames(file: string, rate: number, hop: number, filter?: string): Promise<Float32Array> {
+export function energyFrames(file: string, rate: number, hop: number, filter?: string, stats?: { clipped: number; samples: number }): Promise<Float32Array> {
   return new Promise((resolve, reject) => {
     const args = ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", String(rate)];
     if (filter) args.push("-af", filter);
@@ -229,6 +235,7 @@ export function energyFrames(file: string, rate: number, hop: number, filter?: s
       for (let i = 0; i < whole; i += 4) {
         const v = buf.readFloatLE(i);
         acc += v * v;
+        if (stats) { stats.samples++; if (v > 0.97 || v < -0.97) stats.clipped++; }
         if (++n === hop) { frames.push(acc / hop); acc = 0; n = 0; }
       }
       carry = Buffer.from(buf.subarray(whole));
@@ -237,6 +244,14 @@ export function energyFrames(file: string, rate: number, hop: number, filter?: s
     p.on("error", reject);
     p.on("close", () => resolve(Float32Array.from(frames)));
   });
+}
+
+/** Voice-band noise floor, speech level and clipping for the first `seconds` of a file. */
+export async function measureLevels(file: string, seconds = 900): Promise<{ floorDb: number; speechDb: number; clipping: number }> {
+  const stats = { clipped: 0, samples: 0 };
+  const e = await energyFrames(file, 16000, 320, `atrim=end=${seconds},highpass=f=90,lowpass=f=5000`, stats);
+  const s = adaptiveSilences(e.map((x) => 10 * Math.log10(x + 1e-12)), 50);
+  return { floorDb: Math.round(s.floor * 10) / 10, speechDb: Math.round(s.speech * 10) / 10, clipping: stats.samples ? stats.clipped / stats.samples : 0 };
 }
 
 const pct = (sorted: Float32Array | number[], q: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))] : 0;
@@ -298,13 +313,17 @@ export async function analyze(file: string, duration: number, hasAudio: boolean,
   let silences: Range[] = [];
   let loud: number | null = null;
   let env: number[] = [];
+  let audioLevels: Analysis["audio"];
   if (hasAudio) {
     onProgress?.(0.6, "Listening for pauses");
     // one pass over the voice band: 20 ms frames give both the pauses and the energy curve
     const FPS = 50;
-    const frames = await energyFrames(file, 16000, 16000 / FPS, "highpass=f=90,lowpass=f=5000");
+    const stats = { clipped: 0, samples: 0 };
+    const frames = await energyFrames(file, 16000, 16000 / FPS, "highpass=f=90,lowpass=f=5000", stats);
     const db = frames.map((e) => 10 * Math.log10(e + 1e-12));
-    silences = adaptiveSilences(db, FPS).silences;
+    const sil = adaptiveSilences(db, FPS);
+    silences = sil.silences;
+    audioLevels = { floorDb: Math.round(sil.floor * 10) / 10, speechDb: Math.round(sil.speech * 10) / 10, clipping: stats.samples ? Math.round((stats.clipped / stats.samples) * 1e6) / 1e6 : 0 };
     onProgress?.(0.8, "Measuring loudness");
     loud = await loudness(file);
     // 10 per second RMS, scaled to the loud end of normal speech (one bang doesn't flatten the rest)
@@ -313,5 +332,5 @@ export async function analyze(file: string, duration: number, hasAudio: boolean,
     const top = Math.max(1e-6, pct([...raw].sort((a, b) => a - b), 0.99));
     env = raw.map((v) => Math.round(Math.min(1, v / top) * 1000) / 1000);
   }
-  return { duration, scenes, silences, loudness: loud, envelope: env, ...color };
+  return { duration, scenes, silences, loudness: loud, envelope: env, ...(audioLevels ? { audio: audioLevels } : {}), ...color };
 }

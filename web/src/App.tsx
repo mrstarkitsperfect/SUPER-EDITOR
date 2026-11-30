@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipItem, ClipSuggestion, EditResult, MulticamGroup, Region, SyncMethod, Timeline } from '../../shared/types'
-import { api, isMediaFile, isVideoLink, waitJob, type AppState } from './api'
+import { api, isMediaFile, isVideoLink, waitJob, type AppState, type GroupChange } from './api'
+import { MulticamEditor } from './components/MulticamEditor'
 import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
 import { Activity, type Upload } from './components/Activity'
 import { StylePanel } from './components/StylePanel'
@@ -18,7 +19,7 @@ import { allIds, closeGaps, copyItems, duplicateItems, editPoints, FRAME, nudge,
 import { ClipsPage } from './pages/ClipsPage'
 import { SchedulePage } from './pages/SchedulePage'
 import { StylesPage } from './pages/StylesPage'
-import { deleteItems, duration, ensureTrack, findItem, itemAt, splitAt, uid } from './timeline'
+import { deleteItems, duration, ensureTrack, findItem, itemAt, mainAngleOf, splitAt, uid } from './timeline'
 
 type Tab = 'edit' | 'clips' | 'styles' | 'schedule'
 interface Toast { id: number; msg: string; kind: 'error' | 'ok' | 'info' }
@@ -54,6 +55,7 @@ export default function App() {
   const [linkOpen, setLinkOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
   const [relinkId, setRelinkId] = useState<string | null>(null)
+  const [mcEditId, setMcEditId] = useState<string | null>(null)
   const [approved, setApproved] = useState<string | null>(null)
   const readyPosts = useRef<Set<string> | null>(null)
 
@@ -496,13 +498,36 @@ export default function App() {
       notify(warn.length ? `Multicam ready. ${warn.join(' ')}` : 'Multicam ready. Add it to the timeline, then press 1–9 while playing to cut between angles.', warn.length ? 'info' : 'ok')
     } catch (e) { notify((e as Error).message, 'error') }
   }
+  /** A multicam's files moved or its cameras changed: keep timeline clips on the same moment and camera. */
+  const applyGroupChange = (r: GroupChange) => {
+    const id = r.group.id
+    setState((st) => st && { ...st, multicams: st.multicams.map((x) => (x.id === id ? r.group : x)) })
+    const remapped = r.remap?.some((v, i) => v !== i)
+    if (Math.abs(r.shift) < 0.0005 && !remapped) return
+    const main = mainAngleOf(r.group, state?.media ?? [])
+    editNow((d) => {
+      for (const t of d.tracks) for (const it of t.items) {
+        if (it.type !== 'clip' || it.multicamId !== id) continue
+        it.srcIn = Math.max(0, Math.round((it.srcIn - r.shift) * 1000) / 1000)
+        if (r.remap && typeof it.angle === 'number') { const n = r.remap[it.angle]; it.angle = n >= 0 ? n : main }
+      }
+    })
+  }
   const resyncMulticam = async (id: string, method: SyncMethod, thorough: boolean) => {
     notify('Re-syncing angles…')
     try {
       const { jobId } = await api.resyncMulticam(id, method, thorough)
-      await waitJob(jobId)
-      await refresh()
+      applyGroupChange(await waitJob<GroupChange>(jobId))
       notify('Angles re-synced', 'ok')
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+  const addToMulticam = async (id: string, ids: string[], method: SyncMethod) => {
+    notify('Syncing the new clips into the multicam…')
+    try {
+      const { jobId } = await api.addToMulticam(id, ids, method)
+      const r = await waitJob<GroupChange>(jobId)
+      applyGroupChange(r)
+      notify(r.group.syncNotes?.length ? `Added. ${r.group.syncNotes.join(' ')}` : 'Added and synced', 'ok')
     } catch (e) { notify((e as Error).message, 'error') }
   }
 
@@ -603,6 +628,8 @@ export default function App() {
             onAnalyzeAll={() => void analyzeAll()}
             onRelink={(id) => setRelinkId(id)}
             onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
+            onEditMulticam={setMcEditId}
+            onAddToMulticam={(id, ids, m) => void addToMulticam(id, ids, m)}
             tab={binTab}
             onTab={setBinTab}
             stylePanel={
@@ -655,7 +682,7 @@ export default function App() {
               onClearRegions={() => setRegions([])}
             />
           </section>
-          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} onResync={(id, m, t) => void resyncMulticam(id, m, t)} />
+          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} onResync={(id, m, t) => void resyncMulticam(id, m, t)} onEditMulticam={setMcEditId} />
           <TimelineView
             timeline={tl}
             sources={sources}
@@ -716,6 +743,10 @@ export default function App() {
         setRelinkId(null)
         void api.relink(id, paths[0]).then(() => { notify('Relinked to the full-quality original', 'ok'); void refresh() }).catch((e: Error) => notify(e.message, 'error'))
       }} />}
+      {mcEditId && (() => {
+        const g = state.multicams.find((x) => x.id === mcEditId)
+        return g ? <MulticamEditor group={g} media={state.media} onApply={applyGroupChange} onUpdate={(p) => void updateMulticam(g.id, p)} onResync={(m, t) => void resyncMulticam(g.id, m, t)} notify={notify} onClose={() => setMcEditId(null)} /> : null
+      })()}
       {storageOpen && <StoragePanel onClose={() => setStorageOpen(false)} onChanged={() => void refresh()} notify={notify} />}
       <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={setRunning} />
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`} title="Click to dismiss" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>{t.msg}</div>)}</div>

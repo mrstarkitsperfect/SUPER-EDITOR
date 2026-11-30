@@ -85,6 +85,9 @@ export const api = {
   deletePreset: (id: string) => req('DELETE', `/api/presets/${id}`),
   createMulticam: (assetIds: string[], opts: { name?: string; method?: SyncMethod; thorough?: boolean } = {}) => req<{ jobId: string }>('POST', '/api/multicam', { assetIds, ...opts }),
   resyncMulticam: (id: string, method: SyncMethod, thorough = false) => req<{ jobId: string }>('POST', `/api/multicam/${id}/resync`, { method, thorough }),
+  editMulticamClips: (id: string, edits: ClipEdit[]) => req<{ group: MulticamGroup; remap: number[]; shift: number }>('POST', `/api/multicam/${id}/clips`, { edits }),
+  addToMulticam: (id: string, assetIds: string[], method: SyncMethod) => req<{ jobId: string }>('POST', `/api/multicam/${id}/add`, { assetIds, method }),
+  bestAudio: (id: string) => req<MulticamGroup>('POST', `/api/multicam/${id}/best-audio`),
   updateMulticam: (id: string, patch: Partial<MulticamGroup>) => req<MulticamGroup>('PUT', `/api/multicam/${id}`, patch),
   matchColors: (id: string, ref?: number) => req<{ jobId: string }>('POST', `/api/multicam/${id}/color-match`, { ref }),
   deleteMulticam: (id: string) => req('DELETE', `/api/multicam/${id}`),
@@ -117,6 +120,15 @@ export const api = {
   shrink: (ids: string[]) => req<{ jobId: string }>('POST', '/api/storage/shrink', { ids }),
   moveMedia: (ids: string[], folder: string) => req<{ jobId: string }>('POST', '/api/storage/move', { ids, folder }),
 }
+
+/** A change to the files of a multicam (see the multicam editor). */
+export type ClipEdit =
+  | { op: 'move'; assetId: string; to: number | 'new' }
+  | { op: 'remove'; assetId: string }
+  | { op: 'offset'; assetId: string; offset: number }
+
+/** Result of a multicam change: group time moved by `shift`; `remap` maps old angle indexes to new (-1 = gone). */
+export interface GroupChange { group: MulticamGroup; shift: number; remap?: number[] }
 
 export async function waitJob<T>(id: string, onProgress?: (p: number, msg: string) => void): Promise<T> {
   for (;;) {

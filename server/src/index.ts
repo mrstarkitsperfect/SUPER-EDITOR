@@ -4,12 +4,13 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, MediaAsset, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline } from "../../shared/types.ts";
+import type { Aspect, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveSource } from "./engine.ts";
 import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
-import { colorMatch, createMulticam, normalizeOffsets, resyncMulticam } from "./multicam.ts";
+import { flatClips } from "./angles.ts";
+import { addToMulticam, colorMatch, createMulticam, editClips, pickBestAudio, resyncMulticam, type ClipEdit } from "./multicam.ts";
 import { confirmBoundsWithAI, proposeBounds, type PodcastBounds } from "./podcast.ts";
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
@@ -379,9 +380,52 @@ app.post("/api/multicam", wrap((req, res) => {
 app.put("/api/multicam/:id", wrap((req, res) => {
   const g = db.multicams.find((x) => x.id === req.params.id);
   if (!g) throw new Error("No such multicam");
-  const offsetsChanged = Array.isArray(req.body?.angles) && req.body.angles.some((a: { offset: number }, i: number) => a.offset !== g.angles[i]?.offset);
-  Object.assign(g, req.body);
-  if (offsetsChanged) normalizeOffsets(g, db.media);
+  const b = (req.body ?? {}) as Partial<MulticamGroup>;
+  // simple settings only; files and offsets change through /clips so the timeline can follow
+  if (typeof b.name === "string" && b.name.trim()) g.name = b.name.trim();
+  for (const k of ["mainAudio", "wideAngle", "mainAngle", "colorRef"] as const) {
+    if (!(k in b)) continue;
+    const v = b[k];
+    if (v === null || v === undefined || (typeof v === "number" && g.angles[v])) (g as unknown as Record<string, unknown>)[k] = v;
+  }
+  if (Array.isArray(b.angles)) b.angles.forEach((a, i) => {
+    if (!g.angles[i]) return;
+    if (typeof a.label === "string" && a.label.trim()) g.angles[i].label = a.label.trim().slice(0, 40);
+    if ("voiceFrom" in a) { if (typeof a.voiceFrom === "number" && g.angles[a.voiceFrom]) g.angles[i].voiceFrom = a.voiceFrom; else delete g.angles[i].voiceFrom; }
+  });
+  save();
+  res.json(g);
+}));
+app.post("/api/multicam/:id/clips", wrap(async (req, res) => {
+  const g = db.multicams.find((x) => x.id === req.params.id);
+  if (!g) throw new Error("No such multicam");
+  const draft = structuredClone(g);
+  const r = editClips(draft, db.media, (req.body?.edits ?? []) as ClipEdit[]);
+  // the sound source was taken out: pick the best of what's left
+  if (typeof g.mainAudio === "number" && draft.mainAudio === undefined) await pickBestAudio(draft, db.media);
+  Object.assign(g, draft);
+  save();
+  res.json({ group: g, ...r });
+}));
+app.post("/api/multicam/:id/add", wrap((req, res) => {
+  const g = db.multicams.find((x) => x.id === req.params.id);
+  if (!g) throw new Error("No such multicam");
+  const { assetIds = [], method = "audio" } = (req.body ?? {}) as { assetIds?: string[]; method?: SyncMethod };
+  const files = assetIds.map((aid) => db.media.find((m) => m.id === aid)).filter(Boolean) as MediaAsset[];
+  if (!files.length) throw new Error("Pick clips to add");
+  const job = startJob("multicam", async (u) => {
+    const draft = structuredClone(g);
+    const shift = await addToMulticam(draft, db.media, files, method, u);
+    Object.assign(g, draft);
+    save();
+    return { group: g, shift };
+  }, `Add to ${g.name}`);
+  res.json({ jobId: job.id });
+}));
+app.post("/api/multicam/:id/best-audio", wrap(async (req, res) => {
+  const g = db.multicams.find((x) => x.id === req.params.id);
+  if (!g) throw new Error("No such multicam");
+  await pickBestAudio(g, db.media);
   save();
   res.json(g);
 }));
@@ -390,16 +434,18 @@ app.post("/api/multicam/:id/resync", wrap((req, res) => {
   if (!g) throw new Error("No such multicam");
   const { method = "audio", thorough = false } = (req.body ?? {}) as { method?: SyncMethod; thorough?: boolean };
   const job = startJob("multicam", async (u) => {
-    await resyncMulticam(g, db.media, method, thorough, u);
+    const draft = structuredClone(g);
+    const shift = await resyncMulticam(draft, db.media, method, thorough, u);
+    Object.assign(g, draft);
     save();
-    return g;
+    return { group: g, shift };
   }, `Re-sync ${g.name}`);
   res.json({ jobId: job.id });
 }));
 app.post("/api/multicam/:id/color-match", wrap((req, res) => {
   const g = db.multicams.find((x) => x.id === req.params.id);
   if (!g) throw new Error("No such multicam");
-  const ref = Number.isInteger(req.body?.ref) ? Number(req.body.ref) : g.colorRef ?? 0;
+  const ref = Number.isInteger(req.body?.ref) ? Number(req.body.ref) : g.colorRef ?? g.mainAngle ?? 0;
   const job = startJob("multicam", async (u) => {
     u(0.2, "Matching camera colors");
     await colorMatch(g, db.media, ref);
@@ -474,7 +520,7 @@ app.post("/api/autoedit", wrap((req, res) => {
     const tl = emptyTimeline();
     const inGroup = new Set<string>();
     for (const g of db.multicams) {
-      if (g.angles.some((a) => wanted.has(a.assetId))) { appendSource(tl, { multicamId: g.id }, ctx()); g.angles.forEach((a) => inGroup.add(a.assetId)); }
+      if (flatClips(g).some((c) => wanted.has(c.assetId))) { appendSource(tl, { multicamId: g.id }, ctx()); flatClips(g).forEach((c) => inGroup.add(c.assetId)); }
     }
     for (const m of [...db.media].sort((a, b) => a.createdAt - b.createdAt)) {
       // loose audio files (music, voice-overs) go on audio tracks by hand, not on the picture track

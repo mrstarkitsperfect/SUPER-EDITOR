@@ -1,7 +1,7 @@
 // Timeline editing commands behind the shortcuts, toolbar and right-click menu.
 // Each one mutates a draft timeline (the caller pushes the undo step).
 import type { ClipItem, Range, Timeline, TimelineItem, Track } from '../../shared/types'
-import { deleteItems, ensureTrack, ripple, splitAt, uid, type Sources } from './timeline'
+import { angleClips, deleteItems, ensureTrack, mainAngleOf, ripple, splitAt, uid, type Sources } from './timeline'
 
 const round = (x: number) => Math.round(x * 1000) / 1000
 export const FRAME = 1 / 30
@@ -156,9 +156,9 @@ function clipSilences(clip: ClipItem, src: Sources): Range[] {
   if (clip.assetId) return src.media.find((m) => m.id === clip.assetId)?.analysis?.silences ?? []
   const g = src.multicams.find((m) => m.id === clip.multicamId)
   if (!g) return []
-  const ang = g.angles[typeof g.mainAudio === 'number' ? g.mainAudio : 0] ?? g.angles[0]
-  const a = src.media.find((m) => m.id === ang.assetId)?.analysis
-  return (a?.silences ?? []).map((s) => ({ start: s.start + ang.offset, end: s.end + ang.offset }))
+  const ang = g.angles[typeof g.mainAudio === 'number' ? g.mainAudio : mainAngleOf(g, src.media)] ?? g.angles[0]
+  // every file of the sound source, each at its place in the group
+  return angleClips(ang).flatMap((c) => (src.media.find((m) => m.id === c.assetId)?.analysis?.silences ?? []).map((s) => ({ start: s.start + c.offset, end: s.end + c.offset })))
 }
 
 /** Cut pauses longer than `min` seconds out of the selected main-cut clips only. Returns seconds removed. */

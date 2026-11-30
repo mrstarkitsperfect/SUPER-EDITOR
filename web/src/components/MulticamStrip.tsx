@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { ClipItem, MediaAsset, MulticamGroup } from '../../../shared/types'
+import { angleClips, clipAt, mainAngleOf } from '../timeline'
 
 interface Props {
   group: MulticamGroup
@@ -22,14 +23,15 @@ export function MulticamStrip({ group, clip, playhead, playing, media, onSwitch 
     last.current = now
     group.angles.forEach((a, i) => {
       const v = refs.current[i]
-      if (!v) return
-      const t = groupTime - a.offset
-      if (t >= 0 && Math.abs(v.currentTime - t) > 0.05) v.currentTime = t
+      const at = clipAt(a, groupTime, media)
+      if (!v || !at) return
+      if (Math.abs(v.currentTime - at.time) > 0.05) v.currentTime = at.time
     })
-  }, [groupTime, playing, group])
+  }, [groupTime, playing, group, media])
+  const main = mainAngleOf(group, media)
 
   return (
-    <div className="mc-strip">
+    <div className="mc-strip" style={{ '--n': group.angles.length } as React.CSSProperties}>
       <span className="mc-title">{group.name}</span>
       {group.angles.map((a, i) => {
         const asset = media.find((m) => m.id === a.assetId)
@@ -37,11 +39,14 @@ export function MulticamStrip({ group, clip, playhead, playing, media, onSwitch 
         if (asset?.hasVideo === false) {
           return <div key={i} className={`mc-angle mc-audio ${sound ? 'sound' : ''}`} title={sound ? 'The sound for this edit comes from here' : 'Audio-only track'}>{asset.thumb && <img src={asset.thumb} alt="" />}<span>🎙 {a.label}{sound ? ' · sound' : ''}</span></div>
         }
-        const live = groupTime - a.offset >= 0 && groupTime - a.offset <= (asset?.duration ?? 0)
+        // the file of this camera that's rolling now (a camera can hold several), else its nearest one
+        const at = clipAt(a, groupTime, media)
+        const near = at?.asset ?? media.find((m) => m.id === angleClips(a).reduce((b, c) => (Math.abs(c.offset - groupTime) < Math.abs(b.offset - groupTime) ? c : b)).assetId)
+        const live = !!at
         return (
-          <button key={i} className={`mc-angle ${(clip.angle ?? 0) === i ? 'on' : ''}`} onClick={() => onSwitch(i)} title={`Cut to ${a.label} (${i + 1})`}>
-            <video ref={(el) => { refs.current[i] = el }} src={asset?.url} muted preload="auto" playsInline style={{ opacity: live ? 1 : 0.25 }} />
-            <span>{i + 1} · {a.label}{sound && typeof group.mainAudio === 'number' ? ' 🔊' : ''}{group.wideAngle === i ? ' · wide' : ''}</span>
+          <button key={i} className={`mc-angle ${(clip.angle ?? 0) === i ? 'on' : ''}`} onClick={() => onSwitch(i)} title={`Cut to ${a.label} (${i + 1})${live ? '' : ' · not rolling here'}${main === i ? ' · main camera' : ''}`}>
+            <video ref={(el) => { refs.current[i] = el }} src={near?.url} muted preload="auto" playsInline style={{ opacity: live ? 1 : 0.25 }} />
+            <span>{i + 1} · {a.label}{main === i ? ' ★' : ''}{sound && typeof group.mainAudio === 'number' ? ' 🔊' : ''}{group.wideAngle === i ? ' · wide' : ''}</span>
           </button>
         )
       })}

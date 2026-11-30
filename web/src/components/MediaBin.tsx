@@ -20,6 +20,8 @@ interface Props {
   onAnalyzeAll: () => void
   onRelink: (id: string) => void
   onDeleteMulticam: (id: string) => void
+  onEditMulticam: (id: string) => void
+  onAddToMulticam: (id: string, assetIds: string[], method: SyncMethod) => void
   tab: BinTab
   onTab: (t: BinTab) => void
   stylePanel: ReactNode
@@ -40,6 +42,7 @@ export function MediaBin(p: Props) {
   const [picked, setPicked] = useState<string[]>([])
   const [method, setMethod] = useState<SyncMethod>('audio')
   const [thorough, setThorough] = useState(false)
+  const [addTo, setAddTo] = useState('')
   const tab = p.tab
   const setTab = p.onTab
   const toggle = (id: string) => setPicked((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
@@ -88,18 +91,28 @@ export function MediaBin(p: Props) {
                 <label className="check"><input type="checkbox" checked={thorough} onChange={(e) => setThorough(e.target.checked)} /> Thorough (listens to up to 2 hours; slower)</label>
               )}
               <button className="primary block" onClick={() => { p.onCreateMulticam(picked, { method, thorough }); setPicked([]) }}>
-                Make multicam from {picked.length} angles
+                Make multicam from {picked.length} clips
               </button>
+              <p className="hint">Several files from one camera (split files, or it was stopped and restarted) are recognized and kept on the same angle. Up to 9 cameras.</p>
+            </div>
+          )}
+          {picked.length >= 1 && p.multicams.length > 0 && (
+            <div className="row mc-addto">
+              <select value={addTo || p.multicams[0].id} onChange={(e) => setAddTo(e.target.value)}>
+                {p.multicams.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+              </select>
+              <button className="small" onClick={() => { p.onAddToMulticam(addTo || p.multicams[0].id, picked, method); setPicked([]) }}>Add {picked.length} to multicam</button>
             </div>
           )}
           {p.multicams.map((g) => (
             <div key={g.id} className="asset multicam" draggable onDragStart={drag({ multicamId: g.id })}>
-              <div className="mc-grid">{g.angles.slice(0, 4).map((a) => <img key={a.assetId} src={p.media.find((m) => m.id === a.assetId)?.thumb} alt="" />)}</div>
+              <div className={'mc-grid' + (g.angles.length > 4 ? ' nine' : '')}>{g.angles.slice(0, 9).map((a) => <img key={a.assetId} src={p.media.find((m) => m.id === a.assetId)?.thumb} alt="" />)}</div>
               <div className="asset-meta">
                 <strong>{g.name}</strong>
-                <span>{g.angles.length} angles · {fmt(g.duration, false)} · sync {Math.round(Math.min(...g.syncConfidence) * 100)}%</span>
+                <span>{g.angles.length} angles{g.angles.some((a) => a.more?.length) ? ` · ${g.angles.reduce((s, a) => s + 1 + (a.more?.length ?? 0), 0)} files` : ''} · {fmt(g.duration, false)} · sync {Math.round(Math.min(...g.syncConfidence) * 100)}%</span>
                 <div className="row">
                   <button className="small" onClick={() => p.onAppend({ multicamId: g.id })}>Add to timeline</button>
+                  <button className="small" onClick={() => p.onEditMulticam(g.id)} title="Cameras, files, main camera, sound">Edit</button>
                   <button className="small ghost" onClick={() => p.onDeleteMulticam(g.id)}>Remove</button>
                 </div>
               </div>

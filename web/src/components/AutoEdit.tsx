@@ -1,3 +1,4 @@
+import { flatClips } from '../timeline'
 import { useState } from 'react'
 import type { Aspect, MediaAsset, MulticamGroup, Preset } from '../../../shared/types'
 
@@ -44,7 +45,7 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
   const [mode, setMode] = useState<'auto' | 'podcast' | 'standard'>('auto')
   const [tighten, setTighten] = useState(false)
   // what goes on the timeline: each multicam once, plus loose videos (audio files are music, not footage)
-  const inGroup = new Set(multicams.flatMap((g) => g.angles.map((a) => a.assetId)))
+  const inGroup = new Set(multicams.flatMap((g) => flatClips(g).map((c) => c.assetId)))
   const loose = media.filter((m) => m.hasVideo !== false && !inGroup.has(m.id))
   const total = multicams.reduce((s, g) => s + g.duration, 0) + loose.reduce((s, m) => s + m.duration, 0)
   const pieces = multicams.length + loose.length

@@ -15,6 +15,8 @@ export interface Analysis {
   loudness: number | null;
   /** Audio energy envelope, 10 samples per second, normalized 0..1. */
   envelope: number[];
+  /** Voice-band levels in dBFS: background noise, typical speech, and the share of clipped samples. */
+  audio?: { floorDb: number; speechDb: number; clipping: number };
   /** Average luma 0..255, saturation 0..~180, chroma V offset (warmth). */
   brightness: number;
   saturation: number;
@@ -37,6 +39,10 @@ export interface MediaAsset {
   hasAudio: boolean;
   /** false for audio-only files (a recorder or mic track). Missing means true. */
   hasVideo?: boolean;
+  /** What recorded it (make/model or encoder + picture format), to group files from the same camera. */
+  device?: string;
+  /** Recording start from file metadata (seconds since epoch). */
+  recordedAt?: number;
   /** Linked file: the original stays where it is on disk and nothing is copied. */
   srcPath?: string;
   /** Set when the copy in the project was shrunk to a lightweight version to save space. */
@@ -114,11 +120,21 @@ export interface Preset {
   createdAt: number;
 }
 
+/** One file placed on the group timeline. */
+export interface AngleClip {
+  assetId: string;
+  /** Seconds into the group timeline where this file's first frame sits. */
+  offset: number;
+}
+
+/** A camera (or a recorder). Its first file is assetId/offset; later files from the same camera are in `more`. */
 export interface MulticamAngle {
   assetId: string;
   label: string;
   /** Seconds into the group timeline where this angle's first frame sits. */
   offset: number;
+  /** More files from the same camera (split recordings, or it was restarted later in the shoot). */
+  more?: AngleClip[];
   /** Correction that makes this camera look like the reference camera. */
   color?: ColorFix;
   /** Angle whose audio tells when this camera's subject talks (their own mic). Default: this angle. */
@@ -142,13 +158,19 @@ export interface MulticamGroup {
   name: string;
   angles: MulticamAngle[];
   duration: number;
-  /** How confident the audio sync was for each angle (0..1). */
+  /** How confident the audio sync was for each angle (0..1): the weakest of its files. */
   syncConfidence: number[];
+  /** Sync confidence per file (asset id -> 0..1). */
+  clipConfidence?: Record<string, number>;
   syncMethod?: SyncMethod;
   /** Plain-language warnings from the last sync (weak match, clock drift). */
   syncNotes?: string[];
   /** Angle that supplies the sound for the whole edit. Missing or null: sound follows the camera. */
   mainAudio?: number | null;
+  /** The main camera: new clips start on it, and it fills in when another camera isn't rolling. */
+  mainAngle?: number;
+  /** How each sound source scored when the best audio was picked automatically. */
+  audioScores?: { angle: number; score: number; snrDb: number | null; levelDb: number | null; clipping: number; coverage: number; note: string }[];
   /** The wide / two-shot camera, used when people talk over each other or a shot runs long. */
   wideAngle?: number | null;
   /** Angle the others were color matched to. */
