@@ -74,6 +74,7 @@ export const api = {
     return sendWithProgress<{ asset: MediaAsset; jobId: string }[]>('/api/media', fd, onProgress)
   },
   deleteMedia: (id: string) => req('DELETE', `/api/media/${id}`),
+  makePreview: (id: string) => req<{ jobId: string; asset: MediaAsset }>('POST', `/api/media/${id}/preview`, {}),
   transcribe: (id: string) => req<{ jobId: string }>('POST', `/api/media/${id}/transcribe`),
   learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }, onProgress?: (f: number) => void) => {
     const fd = new FormData()

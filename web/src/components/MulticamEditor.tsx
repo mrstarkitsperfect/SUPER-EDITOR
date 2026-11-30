@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MediaAsset, MulticamGroup, SyncMethod } from '../../../shared/types'
 import { api, waitJob, type ClipEdit, type GroupChange } from '../api'
-import { angleClips, fmt, mainAngleOf } from '../timeline'
+import { angleClips, fmt, mainAngleOf, playUrl } from '../timeline'
+import { follow, gridCols } from './MulticamStrip'
 import { SYNC_METHODS } from './MediaBin'
 
 interface Props {
@@ -18,6 +19,23 @@ const FRAME = 1 / 30
 const isCam = (m?: MediaAsset) => !!m && m.hasVideo !== false
 const conf = (c: number) => (c >= 0.7 ? 'good' : c >= 0.4 ? 'ok' : 'bad')
 
+/** The file's sound as a little waveform (from its analysis envelope), so lining files up by eye is easy. */
+function Wave({ env }: { env?: number[] }) {
+  const pts = useMemo(() => {
+    if (!env?.length) return ''
+    const n = Math.min(400, env.length), step = env.length / n
+    let d = ''
+    for (let i = 0; i < n; i++) {
+      let m = 0
+      for (let k = Math.floor(i * step); k < Math.floor((i + 1) * step); k++) m = Math.max(m, env[k] ?? 0)
+      d += `M${i} ${10 - m * 9}V${10 + m * 9}`
+    }
+    return { d, n }
+  }, [env])
+  if (!pts) return null
+  return <svg className="mce-wave" viewBox={`0 0 ${pts.n} 20`} preserveAspectRatio="none"><path d={pts.d} /></svg>
+}
+
 /** Every camera as a lane with its files on the group's timeline: move files between cameras, nudge, remove, add more. */
 export function MulticamEditor({ group: g, media, onApply, onUpdate, onResync, notify, onClose }: Props) {
   const [sel, setSel] = useState<string | null>(null)
@@ -27,12 +45,76 @@ export function MulticamEditor({ group: g, media, onApply, onUpdate, onResync, n
   const [method, setMethod] = useState<SyncMethod>(g.syncMethod ?? 'audio')
   const [busy, setBusy] = useState<string | null>(null)
   const laneRef = useRef<HTMLDivElement>(null)
+  const rulerRef = useRef<HTMLDivElement>(null)
+  // viewer: a playhead on the group's timeline and every camera at that moment
+  const [t, setT] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [listen, setListen] = useState<number>(() => (typeof g.mainAudio === 'number' ? g.mainAudio : mainAngleOf(g, media)))
+  const media$ = useRef<(HTMLMediaElement | null)[]>([])
   const main = mainAngleOf(g, media)
   const files = useMemo(() => g.angles.flatMap((a, angle) => angleClips(a).map((c) => ({ ...c, angle, asset: media.find((m) => m.id === c.assetId) }))), [g, media])
   const end = Math.max(g.duration, ...files.map((f) => f.offset + (f.asset?.duration ?? 0)), 1)
   const pct = (t: number) => `${(t / end) * 100}%`
   const selected = files.find((f) => f.assetId === sel)
   const outside = media.filter((m) => !files.some((f) => f.assetId === m.id))
+
+  const offOf = (f: { assetId: string; offset: number }) => f.offset + (drag?.id === f.assetId ? drag.dx : 0)
+  /** Per camera: the file rolling at viewer time t (with the time inside it), else its nearest file. */
+  const view = g.angles.map((_, i) => {
+    const mine = files.filter((f) => f.angle === i)
+    const live = mine.find((f) => t >= offOf(f) - 0.02 && t < offOf(f) + (f.asset?.duration ?? 0))
+    const near = live ?? mine.reduce<typeof mine[number] | undefined>((b, f) => (!b || Math.abs(offOf(f) - t) < Math.abs(offOf(b) - t) ? f : b), undefined)
+    return { file: near, time: live ? Math.max(0, t - offOf(live)) : null }
+  })
+  useEffect(() => {
+    view.forEach((v, i) => {
+      const el = media$.current[i]
+      if (!el) return
+      el.muted = i !== listen
+      follow(el as HTMLVideoElement, v.time, playing)
+    })
+  })
+  // clock while playing
+  useEffect(() => {
+    if (!playing) return
+    const t0 = performance.now(), from = t
+    let raf = 0
+    const tick = () => {
+      const nt = from + (performance.now() - t0) / 1000
+      if (nt >= end) { setT(end); setPlaying(false); return }
+      setT(nt)
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing])
+  useEffect(() => () => media$.current.forEach((el) => el?.pause()), [])
+  const seekFrom = (e: React.PointerEvent | React.MouseEvent, el: HTMLElement | null) => {
+    const r = el?.getBoundingClientRect()
+    if (r) setT(Math.max(0, Math.min(end, ((e.clientX - r.left) / r.width) * end)))
+  }
+  const scrub = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return
+    const el = e.currentTarget
+    setPlaying(false); seekFrom(e, el)
+    el.setPointerCapture(e.pointerId)
+    const move = (ev: PointerEvent) => { const r = el.getBoundingClientRect(); setT(Math.max(0, Math.min(end, ((ev.clientX - r.left) / r.width) * end))) }
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up) }
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up)
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+      if (e.key === ' ') { e.preventDefault(); setPlaying((p) => !p) }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); setPlaying(false); setT((x) => Math.max(0, x - (e.shiftKey ? 1 : FRAME))) }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); setPlaying(false); setT((x) => Math.min(end, x + (e.shiftKey ? 1 : FRAME))) }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [end])
+  const cols = gridCols(g.angles.length), rows = Math.ceil(g.angles.length / cols)
 
   const edit = async (edits: ClipEdit[], label: string) => {
     setBusy(label)
@@ -114,8 +196,35 @@ export function MulticamEditor({ group: g, media, onApply, onUpdate, onResync, n
           )}
         </div>
 
-        <div className="mce-ruler" style={{ marginLeft: 150 }}>
-          {ticks.map((t) => <span key={t} style={{ left: pct(t) }}>{fmt(t, false)}</span>)}
+        <div className="mce-viewer">
+          <div className="mce-grid" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)`, width: `min(100%, calc(34vh * ${(cols * 16) / (rows * 9)}))` }}>
+            {g.angles.map((a, i) => {
+              const v = view[i], asset = v.file?.asset
+              const cam = isCam(media.find((m) => m.id === a.assetId))
+              return (
+                <div key={i} className={'mce-tile' + (v.file && v.file.assetId === sel ? ' on' : '') + (listen === i ? ' listen' : '')} onClick={() => v.file && setSel(v.file.assetId)}>
+                  {cam ? <video ref={(el) => { media$.current[i] = el }} src={playUrl(asset)} preload="auto" playsInline style={{ opacity: v.time == null ? 0.2 : 1 }} />
+                    : <><audio ref={(el) => { media$.current[i] = el }} src={playUrl(asset)} preload="auto" />{asset?.thumb && <img src={asset.thumb} alt="" style={{ opacity: v.time == null ? 0.2 : 1 }} />}</>}
+                  {v.time == null && <em>Not rolling</em>}
+                  <span>{i + 1} · {a.label}{v.time != null && asset ? ` · ${asset.name} ${fmt(v.time, false)}` : ''}</span>
+                  <button className={'mce-ear' + (listen === i ? ' on' : '')} title="Listen to this one" onClick={(e) => { e.stopPropagation(); setListen(i) }}>🔊</button>
+                </div>
+              )
+            })}
+          </div>
+          <div className="mce-transport">
+            <button className="tiny" title="Back one frame (←)" onClick={() => { setPlaying(false); setT((x) => Math.max(0, x - FRAME)) }}>◂</button>
+            <button className="play small" title="Play / pause (Space)" onClick={() => setPlaying((p) => !p)}>{playing ? '❚❚' : '▶'}</button>
+            <button className="tiny" title="Forward one frame (→)" onClick={() => { setPlaying(false); setT((x) => Math.min(end, x + FRAME)) }}>▸</button>
+            <code>{fmt(t, true)}</code>
+            {selected && <button className="tiny ghost" onClick={() => { setPlaying(false); setT(selected.offset) }}>Go to start of {selected.asset?.name}</button>}
+            <span className="muted">Click the ruler or an empty spot on a lane to move the playhead. Drag a file and watch it line up.</span>
+          </div>
+        </div>
+
+        <div className="mce-ruler" ref={rulerRef} style={{ marginLeft: 150 }} onPointerDown={scrub}>
+          {ticks.map((x) => <span key={x} style={{ left: pct(x) }}>{fmt(x, false)}</span>)}
+          <i className="mce-ph" style={{ left: pct(t) }} />
         </div>
         <div className="mce-lanes">
           {g.angles.map((a, i) => {
@@ -127,7 +236,8 @@ export function MulticamEditor({ group: g, media, onApply, onUpdate, onResync, n
                   <input defaultValue={a.label} key={a.label} onBlur={(e) => e.target.value.trim() && e.target.value !== a.label && onUpdate({ angles: g.angles.map((x, k) => (k === i ? { ...x, label: e.target.value.trim() } : x)) })} />
                   {typeof g.mainAudio === 'number' && g.mainAudio === i && <span title="Sound for the whole edit">🔊</span>}
                 </div>
-                <div className="mce-track" ref={i === 0 ? laneRef : undefined}>
+                <div className="mce-track" ref={i === 0 ? laneRef : undefined} onPointerDown={(e) => { if (e.target === e.currentTarget) scrub(e) }}>
+                  <i className="mce-ph" style={{ left: pct(t) }} />
                   {files.filter((f) => f.angle === i).map((f) => {
                     const c = g.clipConfidence?.[f.assetId] ?? g.syncConfidence[i] ?? 1
                     const off = f.offset + (drag?.id === f.assetId ? drag.dx : 0)
@@ -136,6 +246,7 @@ export function MulticamEditor({ group: g, media, onApply, onUpdate, onResync, n
                         style={{ left: pct(off), width: pct(f.asset?.duration ?? 0) }}
                         title={`${f.asset?.name} · starts ${fmt(off, false)} · sync ${Math.round(c * 100)}%`}
                         onPointerDown={(e) => onDown(e, f.assetId)}>
+                        <Wave env={f.asset?.analysis?.envelope} />
                         <span>{f.asset?.name}</span>
                       </div>
                     )

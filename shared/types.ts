@@ -43,6 +43,11 @@ export interface MediaAsset {
   device?: string;
   /** Recording start from file metadata (seconds since epoch). */
   recordedAt?: number;
+  /** Video codec and pixel format from ffprobe (e.g. hevc / yuv422p10le). */
+  codec?: string;
+  pixFmt?: string;
+  /** Light H.264 copy the editor plays when the browser can't show the original (exports use the original). */
+  preview?: string;
   /** Linked file: the original stays where it is on disk and nothing is copied. */
   srcPath?: string;
   /** Set when the copy in the project was shrunk to a lightweight version to save space. */

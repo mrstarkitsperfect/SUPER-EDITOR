@@ -552,3 +552,39 @@ button.icon-only { display: inline-grid; place-items: center; padding: 6px 8px; 
 @media (max-width: 700px) { .mce-settings { grid-template-columns: 1fr; } .mce-lane { grid-template-columns: 96px 1fr; } }
 .seg.wrap { display: flex; flex-wrap: wrap; }
 .angle-seg button { white-space: nowrap; }
+
+/* DaVinci-style multicam view: source grid | program */
+.mc-view { flex: 1; min-height: 120px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mc-src, .mc-prog { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 4px; }
+.mc-prog > .stage { flex: 1; min-height: 0; }
+.mc-view-head { display: flex; gap: 10px; align-items: baseline; font-size: 12px; font-weight: 600; padding: 0 2px; }
+.mc-view-head .muted { font-weight: 400; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-grid-box { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.mc-grid { display: grid; gap: 2px; background: #000; border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
+.mc-grid .mc-angle { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; border: 2px solid transparent; }
+.mc-grid .mc-angle video { object-fit: contain; }
+.mc-grid .mc-angle.on { border-color: #3aa7ff; box-shadow: none; }
+.mc-grid .mc-angle span { font-size: 11px; left: 6px; bottom: 5px; }
+.mc-grid .mc-audio img { object-fit: contain; }
+.mc-off { position: absolute; inset: 0; display: grid; place-items: center; font-size: 11px; font-style: normal; color: var(--muted); pointer-events: none; }
+.transport .small.on { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 900px) { .mc-view { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+
+/* multicam editor viewer */
+.mce-viewer { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.mce-grid { display: grid; gap: 2px; background: #000; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
+.mce-tile { position: relative; aspect-ratio: 16/9; background: #000; cursor: pointer; border: 2px solid transparent; overflow: hidden; }
+.mce-tile.on { border-color: var(--accent); }
+.mce-tile video, .mce-tile img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.mce-tile span { position: absolute; left: 5px; bottom: 4px; right: 30px; font-size: 10px; background: rgba(0,0,0,.7); padding: 1px 5px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mce-tile em { position: absolute; inset: 0; display: grid; place-items: center; font-size: 11px; font-style: normal; color: var(--muted); pointer-events: none; }
+.mce-ear { position: absolute; right: 4px; bottom: 3px; padding: 0 4px; font-size: 11px; line-height: 18px; opacity: .45; background: rgba(0,0,0,.6); border-radius: 4px; }
+.mce-ear.on { opacity: 1; border-color: var(--accent); }
+.mce-transport { display: flex; align-items: center; gap: 8px; width: 100%; flex-wrap: wrap; }
+.mce-transport code { font-size: 13px; color: var(--accent); }
+.mce-transport .muted { font-size: 11px; margin-left: auto; }
+.mce-ruler { cursor: ew-resize; }
+.mce-ph { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff4d4d; pointer-events: none; z-index: 3; }
+.mce-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: .55; }
+.mce-wave path { stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.mce-clip.audio .mce-wave path { stroke: #0b1a12; }

@@ -36,7 +36,7 @@ export async function storageReport(): Promise<StorageReport> {
     imported: dirSize(DIRS.media),
     exports: exportFiles.reduce((s, f) => s + f.bytes, 0),
     cache: dirSize(DIRS.tmp) + dirSize(DIRS.refs),
-    thumbs: dirSize(DIRS.thumbs),
+    thumbs: dirSize(DIRS.thumbs) + dirSize(DIRS.previews),
     linked: linkedAssets.reduce((s, m) => s + size(m.srcPath!), 0),
     linkedMissing: linkedAssets.filter((m) => !fs.existsSync(m.srcPath!)).length,
     free: await freeSpace(DATA_DIR),
@@ -103,6 +103,31 @@ export async function shrinkAsset(a: MediaAsset, onProgress?: (p: number, m: str
   a.width = info.width; a.height = info.height;
   a.shrunk = { fromBytes: from, toBytes: to, at: Date.now() };
   return from - to;
+}
+
+/**
+ * Makes the light H.264 copy the editor plays for files the browser can't decode (ProRes, 10-bit, HEVC, MXF...).
+ * Same length and timing as the original, a keyframe every second so scrubbing is quick. Exports still use the original.
+ */
+export async function makePreview(a: MediaAsset, onProgress?: (p: number, m: string) => void) {
+  const src = assetPath(a);
+  if (!fs.existsSync(src)) throw new Error(a.srcPath ? `${a.name} isn't at ${a.srcPath} any more. Reconnect the drive or relink it.` : `${a.name} is missing from the project folder`);
+  const out = path.join(DIRS.previews, `${a.id}.mp4`);
+  const tmp = path.join(DIRS.tmp, `${a.id}.preview.mp4`);
+  const gop = String(Math.max(1, Math.round(a.fps || 30)));
+  const r = await run("ffmpeg", [
+    "-y", "-v", "error", "-stats", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+    "-vf", "scale=-2:'min(720,ih)',format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27",
+    "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+    "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart", tmp,
+  ], (line) => {
+    const m = line.match(/time=(\d+):(\d+):([\d.]+)/);
+    if (m && a.duration) onProgress?.(Math.min(0.99, (+m[1] * 3600 + +m[2] * 60 + +m[3]) / a.duration), `Making a playable preview of ${a.name}`);
+  });
+  if (r.code !== 0) { fs.rmSync(tmp, { force: true }); throw new Error(`Couldn't make a preview of ${a.name}: ${r.stderr.slice(-300)}`); }
+  fs.renameSync(tmp, out);
+  a.preview = `${urlFor(out)}?v=${Date.now().toString(36)}`;
+  return a.preview;
 }
 
 /** Point an asset at its full-quality original on disk again (after shrinking or a moved drive). */

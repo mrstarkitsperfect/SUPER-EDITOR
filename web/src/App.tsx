@@ -42,6 +42,7 @@ export default function App() {
   const [uploads, setUploads] = useState<Upload[]>([])
   const [activityOpen, setActivityOpen] = useState(false)
   const [running, setRunning] = useState(0)
+  const lastRunning = useRef(0)
   const active = uploads.filter((u) => u.stage === 'Uploading' || u.stage === 'Reading video')
   const uploading = active.length ? { label: active.length > 1 ? `${active.length} videos` : active[0].label, pct: Math.round(active.reduce((s, u) => s + u.pct, 0) / active.length), stage: active.every((u) => u.stage === 'Reading video') ? 'Reading video' : 'Uploading' } : null
   const [drawing, setDrawing] = useState(false)
@@ -56,6 +57,9 @@ export default function App() {
   const [storageOpen, setStorageOpen] = useState(false)
   const [relinkId, setRelinkId] = useState<string | null>(null)
   const [mcEditId, setMcEditId] = useState<string | null>(null)
+  // DaVinci-style multicam view: every angle large on the left, the program on the right
+  const [mcView, setMcViewRaw] = useState(() => { try { return localStorage.getItem('choppa.mcView') !== '0' } catch { return true } })
+  const setMcView = (v: boolean) => { setMcViewRaw(v); try { localStorage.setItem('choppa.mcView', v ? '1' : '0') } catch { /* private mode */ } }
   const [approved, setApproved] = useState<string | null>(null)
   const readyPosts = useRef<Set<string> | null>(null)
 
@@ -81,6 +85,13 @@ export default function App() {
     }
     readyPosts.current = ready
   }, [notify])
+
+  // when background work (analysis, previews) finishes, pick up its results
+  const onRunning = useCallback((n: number) => {
+    if (n < lastRunning.current) void refresh().catch(() => {})
+    lastRunning.current = n
+    setRunning(n)
+  }, [refresh])
 
   useEffect(() => {
     void refresh().catch((e) => notify(`Can't reach the Stark Choppa server: ${(e as Error).message}`, 'error'))
@@ -258,7 +269,7 @@ export default function App() {
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   keyRef.current = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement)?.tagName
-    if (tab !== 'edit' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return
+    if (tab !== 'edit' || mcEditId || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return
     const mod = e.metaKey || e.ctrlKey
     const k = e.key.toLowerCase()
     const done = () => e.preventDefault()
@@ -366,6 +377,25 @@ export default function App() {
       })
     } else void append(data)
   }
+
+  // a file that plays black in the browser (ProRes, 10-bit, HEVC...) gets a light preview copy; exports keep the original
+  const previewAsked = useRef(new Set<string>())
+  const fixUnplayable = useCallback((id: string) => {
+    if (previewAsked.current.has(id)) return
+    previewAsked.current.add(id)
+    void (async () => {
+      const a = (await api.state()).media.find((m) => m.id === id)
+      if (!a) return
+      try {
+        const { jobId } = await api.makePreview(id)
+        if (!jobId) { await refresh(); return }
+        notify(`${a.name} can't play in the browser, so it shows black. Making a light preview copy to edit with; exports still use the full-quality original.`, 'info')
+        await waitJob(jobId)
+        await refresh()
+        notify(`${a.name} is ready to view`, 'ok')
+      } catch (e) { notify((e as Error).message, 'error') }
+    })()
+  }, [refresh, notify])
 
   const updateMulticam = async (id: string, patch: Partial<MulticamGroup>) => {
     // show it right away, then save
@@ -649,13 +679,25 @@ export default function App() {
           <section className="center">
             {timelineEmpty && state.media.length > 0 ? (
               <AutoEdit media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
-            ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />}
+            ) : mcView && mcGroup && clipUnder ? (
+              <div className="mc-view">
+                <div className="mc-src">
+                  <div className="mc-view-head"><span>{mcGroup.name}</span><span className="muted">Source · click an angle or press 1-{Math.min(9, mcGroup.angles.length)} to cut</span></div>
+                  <MulticamStrip layout="grid" group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} onUnplayable={fixUnplayable} />
+                </div>
+                <div className="mc-prog">
+                  <div className="mc-view-head"><span>Program</span><span className="muted">{mcGroup.angles[clipUnder.angle ?? 0]?.label}</span></div>
+                  <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} />
+                </div>
+              </div>
+            ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} />}
             {!timelineEmpty && <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
               <button className="play" onClick={() => setPlaying((p) => !p)} title="Play/pause (Space)">{playing ? '❚❚' : '▶'}</button>
+              {mcGroup && <button className={'small ghost' + (mcView ? ' on' : '')} onClick={() => setMcView(!mcView)} title="Show every angle large next to the program, like DaVinci's multicam viewer">{mcView ? 'Single viewer' : 'Multicam view'}</button>}
               <span className="muted">{tl.aspect}{tl.appliedPresetId ? ` · ${state.presets.find((p) => p.id === tl.appliedPresetId)?.name ?? ''}` : ''}</span>
             </div>}
-            {mcGroup && clipUnder && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} />}
+            {mcGroup && clipUnder && !mcView && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} onUnplayable={fixUnplayable} />}
             <PromptBox
               presets={state.presets}
               busy={promptBusy}
@@ -748,7 +790,7 @@ export default function App() {
         return g ? <MulticamEditor group={g} media={state.media} onApply={applyGroupChange} onUpdate={(p) => void updateMulticam(g.id, p)} onResync={(m, t) => void resyncMulticam(g.id, m, t)} notify={notify} onClose={() => setMcEditId(null)} /> : null
       })()}
       {storageOpen && <StoragePanel onClose={() => setStorageOpen(false)} onChanged={() => void refresh()} notify={notify} />}
-      <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={setRunning} />
+      <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={onRunning} />
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`} title="Click to dismiss" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>{t.msg}</div>)}</div>
     </div>
   )
