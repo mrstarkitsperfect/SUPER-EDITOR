@@ -74,6 +74,7 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
   }
 
   const scrub = (e: React.MouseEvent) => {
+    e.preventDefault()
     onSeek(timeFromEvent(e))
     const move = (ev: MouseEvent) => onSeek(timeFromEvent(ev))
     const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up) }
@@ -83,6 +84,7 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
 
   const startDrag = (e: React.MouseEvent, track: Track, it: TimelineItem, mode: 'move' | 'trim-end' | 'trim-start') => {
     e.stopPropagation()
+    e.preventDefault()
     const multi = e.shiftKey || e.metaKey
     onSelect(multi ? (selected.includes(it.id) ? selected.filter((s) => s !== it.id) : [...selected, it.id]) : [it.id])
     if (multi) return

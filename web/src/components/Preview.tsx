@@ -111,6 +111,7 @@ function RegionLayer({ regions, drawing, onRegions }: { regions: Region[]; drawi
   const [draft, setDraft] = useState<Region | null>(null)
   const down = (e: React.MouseEvent) => {
     if (!drawing || !ref.current) return
+    e.preventDefault()
     const rect = ref.current.getBoundingClientRect()
     const x0 = (e.clientX - rect.left) / rect.width, y0 = (e.clientY - rect.top) / rect.height
     const move = (ev: MouseEvent) => {
