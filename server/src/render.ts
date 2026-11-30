@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, FlashItem, Position, SfxItem, TextItem, Timeline } from "../../shared/types.ts";
 import { type Ctx, fileBoundaries, mainTrack, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
-import { angleClips } from "./angles.ts";
+import { fixFor } from "./angles.ts";
 import { run } from "./ffmpeg.ts";
 import { sfxPath } from "./sfx.ts";
 import { assetPath, DIRS, id } from "./store.ts";
@@ -106,7 +106,7 @@ function captionFilters(tl: Timeline, H: number, tmpFiles: string[]): string[] {
 
 /** Camera color match: channel gains, then contrast around mid grey. */
 export function colorFixFilter(f: ColorFix): string {
-  return `colorchannelmixer=rr=${f.r.toFixed(3)}:gg=${f.g.toFixed(3)}:bb=${f.b.toFixed(3)},eq=contrast=${f.contrast.toFixed(3)}:brightness=${f.brightness.toFixed(3)}`;
+  return `colorchannelmixer=rr=${f.r.toFixed(3)}:gg=${f.g.toFixed(3)}:bb=${f.b.toFixed(3)},eq=contrast=${f.contrast.toFixed(3)}:brightness=${f.brightness.toFixed(3)}:saturation=${(f.saturation ?? 1).toFixed(3)}`;
 }
 
 /** ffmpeg filters for the main-audio fixes (empty string when nothing is on). */
@@ -177,7 +177,7 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
     const z = Math.max(1, c.zoom || 1);
     const zw = Math.round((W * z) / 2) * 2, zh = Math.round((H * z) / 2) * 2;
     const g = c.multicamId ? ctx.multicams.find((m) => m.id === c.multicamId) : undefined;
-    const fix = g?.angles.find((a) => angleClips(a).some((x) => x.assetId === r.asset.id))?.color;
+    const fix = fixFor(g, r.asset.id);
     filters.push(
       `[${input}:v]scale=${zw}:${zh}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${FPS},setsar=1` +
       (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p" +

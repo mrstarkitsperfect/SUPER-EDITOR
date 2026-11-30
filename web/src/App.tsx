@@ -787,7 +787,7 @@ export default function App() {
       }} />}
       {mcEditId && (() => {
         const g = state.multicams.find((x) => x.id === mcEditId)
-        return g ? <MulticamEditor group={g} media={state.media} onApply={applyGroupChange} onUpdate={(p) => void updateMulticam(g.id, p)} onResync={(m, t) => void resyncMulticam(g.id, m, t)} notify={notify} onClose={() => setMcEditId(null)} /> : null
+        return g ? <MulticamEditor group={g} media={state.media} onApply={applyGroupChange} onUpdate={(p) => void updateMulticam(g.id, p)} onResync={(m, t) => void resyncMulticam(g.id, m, t)} onMatch={(r) => void matchColors(g.id, r)} notify={notify} onClose={() => setMcEditId(null)} /> : null
       })()}
       {storageOpen && <StoragePanel onClose={() => setStorageOpen(false)} onChanged={() => void refresh()} notify={notify} />}
       <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={onRunning} />

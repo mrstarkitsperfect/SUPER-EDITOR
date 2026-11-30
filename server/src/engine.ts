@@ -1,6 +1,6 @@
 // Deterministic edit engine: everything the AI decides is expressed as parameters
 // or operations that this module applies to the timeline.
-import { clipAt, flatClips, isVideo, mainAngleOf } from "./angles.ts";
+import { clipAt, flatClips, groupWords, isVideo, mainAngleOf } from "./angles.ts";
 import type {
   Analysis, ClipItem, MediaAsset, MulticamGroup, PlanParams, Range, StyleProfile,
   Timeline, TimelineItem, Track, Transcript,
@@ -136,11 +136,8 @@ export function sourceTranscript(clip: ClipItem, ctx: Ctx): { transcript?: Trans
   if (clip.assetId) return { transcript: ctx.media.find((m) => m.id === clip.assetId)?.transcript, shift: 0 };
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return { shift: 0 };
-  for (const c of flatClips(g)) {
-    const a = ctx.media.find((m) => m.id === c.assetId);
-    if (a?.transcript) return { transcript: a.transcript, shift: c.offset };
-  }
-  return { shift: 0 };
+  const words = groupWords(g, ctx.media, clip.angle);
+  return words.length ? { transcript: { words }, shift: 0 } : { shift: 0 };
 }
 
 /** Words spoken in the edited timeline, in timeline time. */

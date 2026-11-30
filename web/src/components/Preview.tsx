@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AudioMeter, masterBus } from './AudioMeter'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
 import type { SfxInfo } from '../api'
-import { angleClips, aspectRatio, counterText, duration, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
+import { aspectRatio, captionCues, counterText, duration, fixFor, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
 
 interface Props {
   timeline: Timeline
@@ -31,18 +32,19 @@ export function colorFilter(c: Timeline['color']) {
 }
 
 /** SVG filter matching the export's camera color match (channel gains, then contrast around mid grey). */
-function ColorFixDefs({ fixes }: { fixes: [string, ColorFix][] }) {
+export function ColorFixDefs({ fixes, prefix = 'cf' }: { fixes: [string, ColorFix][]; prefix?: string }) {
   if (!fixes.length) return null
   return (
     <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden>
       <defs>
         {fixes.map(([id, f]) => (
-          <filter key={id} id={`cf-${id}`} colorInterpolationFilters="sRGB">
+          <filter key={id} id={`${prefix}-${id}`} colorInterpolationFilters="sRGB">
             <feComponentTransfer>
               <feFuncR type="linear" slope={f.r * f.contrast} intercept={0.5 * (1 - f.contrast) + f.brightness} />
               <feFuncG type="linear" slope={f.g * f.contrast} intercept={0.5 * (1 - f.contrast) + f.brightness} />
               <feFuncB type="linear" slope={f.b * f.contrast} intercept={0.5 * (1 - f.contrast) + f.brightness} />
             </feComponentTransfer>
+            {Math.abs((f.saturation ?? 1) - 1) > 0.005 && <feColorMatrix type="saturate" values={String(Math.max(0, f.saturation ?? 1))} />}
           </filter>
         ))}
       </defs>
@@ -64,7 +66,7 @@ function makeRoute(ctx: AudioContext, el: HTMLMediaElement): Route {
   split.connect(r.lr, 0); r.lr.connect(merge, 0, 1)
   split.connect(r.rl, 1); r.rl.connect(merge, 0, 0)
   split.connect(r.rr, 1); r.rr.connect(merge, 0, 1)
-  merge.connect(r.comp).connect(r.gain).connect(ctx.destination)
+  merge.connect(r.comp).connect(r.gain).connect(masterBus(ctx))
   return r
 }
 function setRoute(r: Route, a: AudioSettings | undefined, gain: number) {
@@ -207,9 +209,11 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     for (const it of audioItems) ids.add(it.assetId)
     return sources.media.filter((m) => ids.has(m.id))
   }, [v1, sources, audioItems])
+  // captions are rebuilt from the edit as it is now, so cuts, moves and angle changes never leave them behind
+  const cues = useMemo(() => (timeline.captions.style === 'none' ? [] : captionCues(timeline, sources)), [timeline, sources])
   const colorFixes = useMemo(() => {
     const out = new Map<string, ColorFix>()
-    for (const g of sources.multicams) for (const a of g.angles) if (a.color) for (const c of angleClips(a)) out.set(c.assetId, a.color)
+    for (const g of sources.multicams) for (const c of flatClips(g)) { const f = fixFor(g, c.assetId); if (f) out.set(c.assetId, f) }
     return [...out.entries()]
   }, [sources])
 
@@ -219,7 +223,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     if (!el) return
     const ro = new ResizeObserver(() => {
       const r = aspectRatio(timeline.aspect)
-      const W = el.clientWidth, H = el.clientHeight
+      const W = el.clientWidth - 46, H = el.clientHeight
       const w = Math.min(W, H * r)
       setFrame({ w, h: w / r })
     })
@@ -234,6 +238,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
   // ---- playback clock ----
   const clock = useRef({ startWall: 0, startT: 0 })
   const audioCtx = useRef<AudioContext | null>(null)
+  const getCtx = useCallback(() => audioCtx.current, [])
   const buffers = useRef(new Map<string, AudioBuffer>())
   const scheduled = useRef<AudioBufferSourceNode[]>([])
 
@@ -260,7 +265,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
           const gain = ctx.createGain()
           gain.gain.value = it.volume
           src.buffer = buf
-          src.connect(gain).connect(ctx.destination)
+          src.connect(gain).connect(masterBus(ctx))
           src.start(now + (it.start - clock.current.startT) - (performance.now() - clock.current.startWall) / 1000)
           scheduled.current.push(src)
         }
@@ -330,10 +335,11 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     .filter((t) => t.kind === 'video' && t.id !== 'V1' && !t.hidden)
     .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
     .flatMap((t) => t.items.filter((i) => playhead >= i.start && playhead < i.start + i.duration))
-  const cue = timeline.captions.style !== 'none' ? timeline.captionCues?.find((c) => playhead >= c.start && playhead < c.end) : undefined
+  const cue = timeline.captions.style !== 'none' ? cues.find((c) => playhead >= c.start && playhead < c.end) : undefined
 
   return (
     <div className="stage">
+      <AudioMeter ctx={getCtx} playing={playing} />
       <div ref={frameRef} className="frame" style={{ width: frame.w, height: frame.h }}>
         <ColorFixDefs fixes={colorFixes} />
         {usedAssets.map((a: MediaAsset) => a.hasVideo === false ? (

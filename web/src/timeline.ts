@@ -1,6 +1,6 @@
 // Client-side timeline helpers (mirror of the server engine where the UI needs it).
 import type {
-  AngleClip, ClipItem, ColorFix, MediaAsset, MulticamAngle, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
+  AngleClip, ClipItem, ColorFix, ColorGrade, MediaAsset, MulticamAngle, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
 } from '../../shared/types'
 
 export interface Sources { media: MediaAsset[]; multicams: MulticamGroup[] }
@@ -120,7 +120,7 @@ export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: M
   const main = mainAngleOf(g, src.media)
   for (const i of [clip.angle ?? main, main, ...g.angles.keys()]) {
     const at = clipAt(g.angles[i], srcT, src.media)
-    if (at && isCam(at.asset)) return { asset: at.asset, time: at.time, color: g.angles[i].color }
+    if (at && isCam(at.asset)) return { asset: at.asset, time: at.time, color: fixFor(g, at.asset.id) ?? undefined }
   }
   return null
 }
@@ -158,3 +158,79 @@ export function counterText(it: TextItem, t: number) {
 }
 
 export const aspectRatio = (a: Timeline['aspect']) => (a === '9:16' ? 9 / 16 : a === '1:1' ? 1 : a === '4:5' ? 4 / 5 : 16 / 9)
+
+export const NEUTRAL_GRADE: ColorGrade = { exposure: 0, contrast: 1, saturation: 1, temp: 0, tint: 0 }
+export const isNeutral = (x?: ColorGrade) => !x || (Math.abs(x.exposure) < 0.005 && Math.abs(x.contrast - 1) < 0.005 && Math.abs(x.saturation - 1) < 0.005 && Math.abs(x.temp) < 0.005 && Math.abs(x.tint) < 0.005)
+
+/** One file's full color: its camera's match, then the camera's adjustments, then the file's own. Null when untouched. */
+export function fixFor(g: MulticamGroup | undefined, assetId: string): ColorFix | null {
+  const a = g?.angles.find((x) => angleClips(x).some((c) => c.assetId === assetId))
+  if (!g || !a) return null
+  const grades = [a.grade, g.fileGrade?.[assetId]].filter((x): x is ColorGrade => !isNeutral(x))
+  if (!a.color && !grades.length) return null
+  const f: ColorFix = { saturation: 1, ...(a.color ?? { r: 1, g: 1, b: 1, contrast: 1, brightness: 0 }) }
+  for (const x of grades) {
+    const gain = Math.pow(2, x.exposure)
+    f.r *= gain * (1 + 0.15 * x.temp)
+    f.g *= gain * (1 - 0.12 * x.tint)
+    f.b *= gain * (1 - 0.15 * x.temp)
+    f.contrast *= x.contrast
+    f.saturation = (f.saturation ?? 1) * x.saturation
+  }
+  return f
+}
+
+/**
+ * Words spoken in a multicam group, in group time. They come from the sound source first (the main-audio angle,
+ * then the preferred camera, then the main camera, then the rest), and every file adds only the stretch no
+ * earlier source covered, so split files and later restarts all count and nothing is doubled.
+ */
+export function groupWords(g: MulticamGroup, media: MediaAsset[], prefer?: number) {
+  const order = [...new Set([g.mainAudio, prefer, mainAngleOf(g, media), ...g.angles.keys()])].filter((i): i is number => typeof i === 'number' && !!g.angles[i]);
+  const covered: [number, number][] = [];
+  const out: { text: string; start: number; end: number }[] = [];
+  for (const i of order) {
+    const add: [number, number][] = [];
+    for (const c of angleClips(g.angles[i])) {
+      const a = media.find((m) => m.id === c.assetId);
+      if (!a?.transcript?.words.length) continue;
+      for (const w of a.transcript.words) {
+        const s = w.start + c.offset;
+        if (covered.some(([x, y]) => s >= x && s < y)) continue;
+        out.push({ text: w.text, start: Math.round(s * 1000) / 1000, end: Math.round((w.end + c.offset) * 1000) / 1000 });
+      }
+      add.push([c.offset, c.offset + a.duration]);
+    }
+    covered.push(...add);
+  }
+  return out.sort((x, y) => x.start - y.start);
+}
+
+/** Words spoken in the edit as it is now, in timeline time (mirror of the server's timelineWords). */
+export function timelineWords(tl: Timeline, src: Sources) {
+  const words: { text: string; start: number; end: number }[] = []
+  const v1 = tl.tracks.find((t) => t.id === 'V1')
+  for (const it of v1?.items ?? []) {
+    if (it.type !== 'clip') continue
+    const g = it.multicamId ? src.multicams.find((m) => m.id === it.multicamId) : undefined
+    const list = it.assetId ? src.media.find((m) => m.id === it.assetId)?.transcript?.words ?? [] : g ? groupWords(g, src.media, it.angle) : []
+    const a = it.srcIn, b = it.srcIn + it.duration
+    for (const w of list) if (w.start >= a - 0.05 && w.start < b) words.push({ text: w.text, start: it.start + (w.start - a), end: it.start + Math.min(w.end, b) - a })
+  }
+  return words.sort((x, y) => x.start - y.start)
+}
+
+/** Caption lines built from the edit as it is now, so they always line up with the sound you hear. */
+export function captionCues(tl: Timeline, src: Sources) {
+  const words = timelineWords(tl, src)
+  const cues: { start: number; end: number; text: string }[] = []
+  const maxWords = tl.captions.style === 'bold-pop' || tl.captions.style === 'karaoke' ? 3 : 7
+  let cur: typeof words = []
+  const flush = () => { if (cur.length) cues.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map((w) => w.text).join(' ').trim() }); cur = [] }
+  for (const w of words) {
+    if (cur.length && (cur.length >= maxWords || w.start - cur[cur.length - 1].end > 0.6 || /[.!?]$/.test(cur[cur.length - 1].text))) flush()
+    cur.push(w)
+  }
+  flush()
+  return cues
+}

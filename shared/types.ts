@@ -46,6 +46,8 @@ export interface MediaAsset {
   /** Video codec and pixel format from ffprobe (e.g. hevc / yuv422p10le). */
   codec?: string;
   pixFmt?: string;
+  /** Loudness of each side of the sound (dBFS RMS), measured when a fill suggestion was needed. */
+  channelLevels?: { channels: number; left: number; right: number };
   /** Light H.264 copy the editor plays when the browser can't show the original (exports use the original). */
   preview?: string;
   /** Linked file: the original stays where it is on disk and nothing is copied. */
@@ -142,6 +144,8 @@ export interface MulticamAngle {
   more?: AngleClip[];
   /** Correction that makes this camera look like the reference camera. */
   color?: ColorFix;
+  /** The user's own color adjustments for this camera (on top of the match). */
+  grade?: ColorGrade;
   /** Angle whose audio tells when this camera's subject talks (their own mic). Default: this angle. */
   voiceFrom?: number;
 }
@@ -153,6 +157,20 @@ export interface ColorFix {
   b: number;
   contrast: number;
   brightness: number;
+  /** 1 = unchanged. */
+  saturation?: number;
+}
+
+/** Hand color adjustments. Neutral: exposure 0, contrast 1, saturation 1, temp 0, tint 0. */
+export interface ColorGrade {
+  /** Stops, -1.5..1.5. */
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  /** -1 cool .. 1 warm. */
+  temp: number;
+  /** -1 green .. 1 magenta. */
+  tint: number;
 }
 
 /** How angles get lined up: matching sound, a clap/slate, embedded timecode, or all starting together. */
@@ -167,6 +185,8 @@ export interface MulticamGroup {
   syncConfidence: number[];
   /** Sync confidence per file (asset id -> 0..1). */
   clipConfidence?: Record<string, number>;
+  /** Color adjustments for single files, on top of their camera's. */
+  fileGrade?: Record<string, ColorGrade>;
   syncMethod?: SyncMethod;
   /** Plain-language warnings from the last sync (weak match, clock drift). */
   syncNotes?: string[];
