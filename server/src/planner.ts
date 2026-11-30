@@ -1,7 +1,7 @@
 // Prompt box: turn a plain-English editing request into timeline operations.
 import { z } from "zod";
 import type {
-  Aspect, EditResult, PlanParams, Position, Preset, Region, TextAnim, Timeline, TimelineItem,
+  Aspect, AudioSettings, EditResult, PlanParams, Position, Preset, Region, TextAnim, Timeline, TimelineItem,
 } from "../../shared/types.ts";
 import { aiEnabled, askStructured } from "./ai.ts";
 import {
@@ -15,7 +15,7 @@ const POSITIONS = ["top-left", "top-center", "top-right", "center-left", "center
 const ANIMS = ["none", "fade", "drop-down", "slide-up", "pop", "slide-left"] as const;
 
 const Op = z.object({
-  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "add_effect", "remove_items", "set_aspect", "set_captions"]),
+  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "add_effect", "remove_items", "set_aspect", "set_captions", "set_audio"]),
   // apply_style
   presetId: z.string().nullable().describe("apply_style: preset to start from, or null for the timeline's current settings"),
   targetShotLength: z.number().nullable(),
@@ -24,6 +24,14 @@ const Op = z.object({
   color: z.object({ brightness: z.number(), contrast: z.number(), saturation: z.number(), warmth: z.number() }).nullable(),
   maxDuration: z.number().nullable(),
   multicamAutoSwitch: z.boolean().nullable(),
+  podcast: z.boolean().nullable().describe("apply_style: true = full-length podcast edit (keep the whole conversation, trim only dead start/end, cut cameras to the speaker)"),
+  // set_audio
+  audioChannels: z.enum(["stereo", "left", "right", "mono", "swap"]).nullable().describe("left = copy the left channel to both sides (fill right with left); right = fill left with right"),
+  gainDb: z.number().nullable().describe("Main audio level change in dB, -20..20 (absolute, replaces the current value)"),
+  normalize: z.boolean().nullable(),
+  denoise: z.boolean().nullable(),
+  voice: z.boolean().nullable().describe("Clean up speech: cut rumble and gently compress"),
+  mainAudioAngle: z.number().nullable().describe("Multicam angle index (0-based) to use as the sound for the whole edit, -1 = follow the camera"),
   // shared
   aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]).nullable(),
   captionStyle: z.enum(["none", "subtle", "bold-pop", "karaoke"]).nullable(),
@@ -114,6 +122,10 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
       })),
     })),
     selectedItemIds: input.selectedItemIds,
+    audio: tl.audio ?? null,
+    multicams: ctx.multicams
+      .filter((g) => tl.tracks[0]?.items.some((i) => i.type === "clip" && i.multicamId === g.id))
+      .map((g) => ({ name: g.name, mainAudio: g.mainAudio ?? "follows camera", angles: g.angles.map((a, i) => ({ index: i, label: a.label, audioOnly: ctx.media.find((m) => m.id === a.assetId)?.hasVideo === false })) })),
   };
   const presets = input.presets.map((p) => ({ id: p.id, name: p.name, videoType: p.videoType, creator: p.creator, summary: p.profile.summary, recipe: p.breakdown?.recipe?.slice(0, 8), retentionTactics: p.breakdown?.retentionTactics?.slice(0, 6) }));
   const selectedClips = tl.tracks.flatMap((t) => t.items.filter((i) => input.selectedItemIds.includes(i.id)).map((i) => ({ track: t.id, id: i.id, type: i.type, start: i.start, end: i.start + i.duration })));
@@ -123,7 +135,7 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
 
   return askStructured(Plan, {
     effort: "medium",
-    system: `You are the planning brain of Stylecut, a prompt-driven video editor. Convert the user's request into a list of operations on a multi-track timeline.
+    system: `You are the planning brain of Stark Choppa, a prompt-driven video editor. Convert the user's request into a list of operations on a multi-track timeline.
 
 Tracks: V1 is the main cut (source clips). V2+ draw on top (text, counters, flashes). A1 holds the clip audio; A2+ hold sound effects. Put new items on the track the user names; otherwise text on V2, flashes on V3, sfx on A2.
 
@@ -135,6 +147,8 @@ Operations (fill only the fields an op uses; every other field null):
 - add_effect: visual effect on V2+ (default V4). effect: light-sweep (a shine passing across each region), glow (pulsing outline around regions), spotlight (darken everything outside the regions), shake (camera shake, no regions needed). Locate the objects the user names in the attached frame and give their boxes as regions (normalized 0..1, x,y = top-left corner, generous padding), in the order requested ("starting from the bottom" = sort bottom to top). sequential=true when they say "one by one".
 - remove_items: delete items by id.
 - set_aspect / set_captions.
+- set_audio: fix the main (dialogue) audio: audioChannels ("fill right with left" = left, "fill left with right" = right, mono, swap, stereo), gainDb, normalize, denoise, voice cleanup, and for multicam mainAudioAngle (which camera or recorder track supplies the sound; angles are listed in the timeline summary).
+- Full-length podcasts: use apply_style with podcast=true. It never cuts content from the middle; it trims only dead air at the start and end and times camera switches to the speaker.
 
 Text layout: use layout "stacked" for counters with a label (DAY 0 to 100 shows a small "DAY" above a big number).
 
@@ -188,6 +202,7 @@ function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): strin
           captions: { style: op.captionStyle ?? base.captions.style, position: op.captionPosition ?? base.captions.position },
           maxDuration: op.maxDuration ?? base.maxDuration,
           multicamAutoSwitch: op.multicamAutoSwitch ?? base.multicamAutoSwitch,
+          mode: op.podcast === true ? "podcast" : op.podcast === false ? "standard" : base.mode,
         };
         notes.push(...applyStyle(tl, params, ctx));
         if (preset) tl.appliedPresetId = preset.id;
@@ -237,6 +252,12 @@ function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): strin
       case "set_aspect":
         if (op.aspect) tl.aspect = op.aspect;
         break;
+      case "set_audio":
+        notes.push(...setAudio(tl, ctx, {
+          channels: op.audioChannels ?? undefined, gainDb: op.gainDb ?? undefined, normalize: op.normalize ?? undefined,
+          denoise: op.denoise ?? undefined, voice: op.voice ?? undefined, mainAudio: op.mainAudioAngle ?? undefined,
+        }));
+        break;
       case "set_captions":
         tl.captions = { style: op.captionStyle ?? tl.captions.style, position: op.captionPosition ?? tl.captions.position };
         buildCaptionCues(tl, ctx);
@@ -272,6 +293,48 @@ function currentParams(tl: Timeline): PlanParams {
   };
 }
 
+export const DEFAULT_AUDIO: AudioSettings = { channels: "stereo", gainDb: 0, normalize: false, denoise: false, voice: false };
+
+const CHANNEL_LABEL = { stereo: "normal stereo", left: "left channel on both sides", right: "right channel on both sides", mono: "both channels mixed to mono", swap: "left and right swapped" };
+
+/** Applies audio changes to the timeline (and the main-audio angle of its multicam groups). */
+export function setAudio(tl: Timeline, ctx: Ctx, ch: Partial<AudioSettings> & { mainAudio?: number }): string[] {
+  const notes: string[] = [];
+  const a = (tl.audio = { ...DEFAULT_AUDIO, ...tl.audio });
+  if (ch.channels) { a.channels = ch.channels; notes.push(`Audio: ${CHANNEL_LABEL[ch.channels]}.`); }
+  if (ch.gainDb !== undefined) { a.gainDb = Math.max(-20, Math.min(20, ch.gainDb)); notes.push(`Audio level ${a.gainDb >= 0 ? "+" : ""}${a.gainDb} dB.`); }
+  if (ch.normalize !== undefined) { a.normalize = ch.normalize; notes.push(ch.normalize ? "Evened out the loudness to podcast level (-16 LUFS)." : "Loudness evening off."); }
+  if (ch.denoise !== undefined) { a.denoise = ch.denoise; notes.push(ch.denoise ? "Reduced background hiss and hum." : "Noise reduction off."); }
+  if (ch.voice !== undefined) { a.voice = ch.voice; notes.push(ch.voice ? "Voice cleanup on (rumble cut, gentle compression)." : "Voice cleanup off."); }
+  if (ch.mainAudio !== undefined) {
+    const ids = new Set(mainTrack(tl).items.flatMap((i) => (i.type === "clip" && i.multicamId ? [i.multicamId] : [])));
+    for (const g of ctx.multicams.filter((m) => ids.has(m.id))) {
+      if (ch.mainAudio < 0) { g.mainAudio = null; notes.push(`${g.name}: sound follows the camera.`); }
+      else if (g.angles[ch.mainAudio]) { g.mainAudio = ch.mainAudio; notes.push(`${g.name}: sound from ${g.angles[ch.mainAudio].label} for the whole edit.`); }
+    }
+  }
+  return notes;
+}
+
+/** Audio requests in plain words, for the rule-based fallback. */
+function audioFromPrompt(p: string): (Partial<AudioSettings> & { mainAudio?: number }) | null {
+  const out: Partial<AudioSettings> & { mainAudio?: number } = {};
+  if (/fill (the )?left (side |channel )?with (the )?right|right (channel )?(on|to|into) both|copy (the )?right/.test(p)) out.channels = "right";
+  else if (/fill (the )?right (side |channel )?with (the )?left|left (channel )?(on|to|into) both|copy (the )?left|only (in|on) the left|audio is (only )?(in|on) the left/.test(p)) out.channels = "left";
+  else if (/only (in|on) the right|audio is (only )?(in|on) the right/.test(p)) out.channels = "right";
+  else if (/\bmono\b/.test(p)) out.channels = "mono";
+  else if (/swap (the )?(left and right|channels|l\/r)/.test(p)) out.channels = "swap";
+  if (/normali[sz]e|even out|level (out )?the (audio|volume|sound)|loudness/.test(p)) out.normalize = true;
+  if (/denoise|noise|hiss|hum\b|background sound/.test(p)) out.denoise = true;
+  if (/clean ?up (the )?(voice|audio|dialogue)|clearer (voice|audio)|voice cleanup|rumble/.test(p)) out.voice = true;
+  const cam = p.match(/(?:cam(?:era)?|angle|audio|mic|recorder)\s*(\d)\s*(?:'s)?\s*(?:audio|sound|mic)?/);
+  if (cam && /audio|sound|mic|recorder/.test(p) && /use|switch|from|main|change/.test(p)) out.mainAudio = Number(cam[1]) - 1;
+  if (/audio follow|sound follow|follow the camera/.test(p)) out.mainAudio = -1;
+  if (/(audio|voice|dialogue|sound) (is )?(too )?(quiet|low)|(louder|turn up) (the )?(audio|voice|dialogue)/.test(p)) out.gainDb = 4;
+  if (/(audio|voice|dialogue|sound) (is )?too loud|(quieter|turn down) (the )?(audio|voice|dialogue)/.test(p)) out.gainDb = -4;
+  return Object.keys(out).length ? out : null;
+}
+
 // ---------- rule-based fallback (no API key) ----------
 
 function heuristic(input: PromptInput, tl: Timeline, ctx: Ctx): EditResult {
@@ -298,6 +361,10 @@ function heuristic(input: PromptInput, tl: Timeline, ctx: Ctx): EditResult {
   if (/moody|dark/.test(p)) { params.color = { ...params.color, brightness: -0.06, saturation: 0.8, contrast: 1.15 }; restyle = true; }
   const max = p.match(/(?:under|max(?:imum)?|less than|within)\s*(\d+)\s*(s|sec|seconds|m|min|minutes)\b/);
   if (max) { params.maxDuration = Number(max[1]) * (max[2].startsWith("m") ? 60 : 1); restyle = true; }
+
+  if (/full (length )?podcast|whole podcast|podcast mode|full episode/.test(p)) { params.mode = "podcast"; params.silenceTrim = { enabled: false, minSilence: 4, padding: 0.6 }; params.punchIns.enabled = false; restyle = true; }
+  const audio = audioFromPrompt(p);
+  if (audio) explanation.push(...setAudio(tl, ctx, audio));
 
   if (restyle) {
     explanation.push(...applyStyle(tl, params, ctx));

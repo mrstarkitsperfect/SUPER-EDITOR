@@ -140,9 +140,11 @@ export function StylePanel({ presets, aiOn, copiedId, incoming, onApply, onCopy,
       ))}
       {!sorted.length && !fresh && <p className="hint">Learned styles show up here. Fine-tune them on the Styles page.</p>}
       <h4 className="sp-title">Trending styles</h4>
+      <p className="hint">Named after the creator best known for each look. For reference only, not affiliated.</p>
       {trending.map((p) => (
         <div key={p.id} className={`style-card ${copiedId === p.id ? 'copied' : ''}`} title={p.breakdown?.why}>
-          <div className="sc-top"><div><strong>{p.name}</strong><span className="muted">{p.profile.aspect} · {p.profile.avgShotLength}s/cut</span></div></div>
+          <div className="sc-top"><div><strong>{p.name}</strong><span className="muted">{p.profile.aspect} · {p.profile.mode === 'podcast' ? 'full length' : `${p.profile.avgShotLength}s/cut`}</span></div></div>
+          {p.about && <p className="sc-about">{p.about}</p>}
           <div className="sc-actions">
             <button className="small" onClick={() => onAutoEdit(p.id)}>⚡ Auto edit</button>
             <button className="small" onClick={() => onApply(p.id)}>Apply</button>

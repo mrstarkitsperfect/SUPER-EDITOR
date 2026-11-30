@@ -2,6 +2,8 @@
 
 The presets in `server/src/builtins.ts` encode editing patterns that recent creator-industry analyses report as dominant on TikTok, Reels, Shorts and YouTube in 2026. They are starting points: the editor still learns your own taste from references and approved exports.
 
+Each style is named after the creator best known for that look (Alex Hormozi, MrBeast, Ali Abdaal, Ryan Trahan, Zach King, Johnny Harris, The Diary of a CEO) so it is easy to recognize. The names are descriptive only; Stark Choppa is not affiliated with or endorsed by any of them, and none of their content or branding is used.
+
 Patterns used, and where they come from:
 
 - **Hook in the first 3 seconds; lead with the payoff, no branded intro.** Shock/surprise openers are the most common hook among top clips, then direct questions; branded intros appear in about 1% of them. ([OpusClip, 50 editing tips from 13.5M clips](https://www.opus.pro/blog/video-editing-tips), [CapCut, first-3-second hook patterns](https://www.capcut.com/create/short-form-video-hooks-first-3-second-patterns))

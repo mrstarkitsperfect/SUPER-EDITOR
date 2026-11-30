@@ -33,11 +33,15 @@ export function MulticamStrip({ group, clip, playhead, playing, media, onSwitch 
       <span className="mc-title">{group.name}</span>
       {group.angles.map((a, i) => {
         const asset = media.find((m) => m.id === a.assetId)
+        const sound = typeof group.mainAudio === 'number' ? group.mainAudio === i : (clip.angle ?? 0) === i
+        if (asset?.hasVideo === false) {
+          return <div key={i} className={`mc-angle mc-audio ${sound ? 'sound' : ''}`} title={sound ? 'The sound for this edit comes from here' : 'Audio-only track'}>{asset.thumb && <img src={asset.thumb} alt="" />}<span>🎙 {a.label}{sound ? ' · sound' : ''}</span></div>
+        }
         const live = groupTime - a.offset >= 0 && groupTime - a.offset <= (asset?.duration ?? 0)
         return (
           <button key={i} className={`mc-angle ${(clip.angle ?? 0) === i ? 'on' : ''}`} onClick={() => onSwitch(i)} title={`Cut to ${a.label} (${i + 1})`}>
             <video ref={(el) => { refs.current[i] = el }} src={asset?.url} muted preload="auto" playsInline style={{ opacity: live ? 1 : 0.25 }} />
-            <span>{i + 1} · {a.label}</span>
+            <span>{i + 1} · {a.label}{sound && typeof group.mainAudio === 'number' ? ' 🔊' : ''}{group.wideAngle === i ? ' · wide' : ''}</span>
           </button>
         )
       })}

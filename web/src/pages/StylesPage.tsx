@@ -86,7 +86,7 @@ export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notif
       <div className="styles-left">
       <section className="card learn">
         <h2>Learn a style</h2>
-        <p className="muted">Give Stylecut a video whose editing you like. It measures the pacing, pauses, punch-ins, color and framing{aiOn ? ', and Claude studies it shot by shot (hook, captions, text, sounds, effects, and why each one keeps people watching),' : ''} then saves it as a preset you can apply to your own footage.</p>
+        <p className="muted">Give Stark Choppa a video whose editing you like. It measures the pacing, pauses, punch-ins, color and framing{aiOn ? ', and Claude studies it shot by shot (hook, captions, text, sounds, effects, and why each one keeps people watching),' : ''} then saves it as a preset you can apply to your own footage.</p>
         <div className="seg">
           <button className={mode === 'link' ? 'on' : ''} onClick={() => setMode('link')}>Paste a link</button>
           <button className={mode === 'upload' ? 'on' : ''} onClick={() => setMode('upload')}>Upload a file</button>
@@ -110,7 +110,7 @@ export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notif
       </section>
 
       <section className="card memory">
-        <h2>What Stylecut has learned</h2>
+        <h2>What Stark Choppa has learned</h2>
         <p className="muted">
           Every reference you study and every export you approve teaches the editor your taste. These rules go into every edit.
           {` ${learnings.examples.filter((e) => e.kind === 'reference').length} references studied · ${learnings.approvedCount} approved edits.`}
@@ -131,14 +131,14 @@ export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notif
 
       <div className="styles-right">
       <section className="presets">
-        <div className="presets-head"><h2>Trending styles</h2><span className="muted">Built in. Editing styles that hold attention on today's feeds.</span></div>
+        <div className="presets-head"><h2>Trending styles</h2><span className="muted">Built in. Each is named after the creator best known for the look (for reference only, not affiliated).</span></div>
         <div className="preset-grid">
           {presets.filter((p) => p.source.kind === 'builtin').map((p) => (
             <article key={p.id} className="preset">
               <div className="preset-body">
                 <div className="preset-title"><strong>{p.name}</strong><span className="badge">{p.profile.aspect}</span></div>
-                <span className="muted">{p.videoType} · {p.profile.avgShotLength}s/cut</span>
-                <p>{p.profile.summary}</p>
+                <span className="muted">Known from {p.creator} · {p.videoType} · {p.profile.mode === 'podcast' ? 'full length' : `${p.profile.avgShotLength}s/cut`}</span>
+                <p>{p.about ?? p.profile.summary}</p>
                 <div className="row">
                   <button className="primary small" onClick={() => onApply(p.id)}>Use this style</button>
                   <button className="small ghost" onClick={() => setOpen(open === p.id ? null : p.id)}>{open === p.id ? 'Hide' : 'Why it works'}</button>

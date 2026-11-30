@@ -1,6 +1,6 @@
 // Client-side timeline helpers (mirror of the server engine where the UI needs it).
 import type {
-  ClipItem, MediaAsset, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
+  ClipItem, ColorFix, MediaAsset, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
 } from '../../shared/types'
 
 export interface Sources { media: MediaAsset[]; multicams: MulticamGroup[] }
@@ -76,8 +76,8 @@ export function deleteItems(tl: Timeline, ids: Set<string>) {
   }
 }
 
-/** Resolve a clip at timeline time t to (asset, time inside file). */
-export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: MediaAsset; time: number } | null {
+/** Resolve a clip at timeline time t to the picture: (asset, time inside file, camera color fix). */
+export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: MediaAsset; time: number; color?: ColorFix } | null {
   const srcT = clip.srcIn + (t - clip.start)
   if (clip.assetId) {
     const asset = src.media.find((m) => m.id === clip.assetId)
@@ -85,7 +85,27 @@ export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: M
   }
   const g = src.multicams.find((m) => m.id === clip.multicamId)
   if (!g) return null
-  const ang = g.angles[clip.angle ?? 0] ?? g.angles[0]
+  // audio-only angles have no picture: fall back to the first camera
+  const order = [clip.angle ?? 0, ...g.angles.map((_, i) => i)]
+  for (const i of order) {
+    const ang = g.angles[i]
+    const asset = ang && src.media.find((m) => m.id === ang.assetId)
+    if (asset && asset.hasVideo !== false) return { asset, time: srcT - ang.offset, color: ang.color }
+  }
+  return null
+}
+
+/** Where the clip's sound comes from at timeline time t (the group's main-audio angle when one is set). */
+export function resolveAudio(clip: ClipItem, t: number, src: Sources): { asset: MediaAsset; time: number } | null {
+  const srcT = clip.srcIn + (t - clip.start)
+  if (clip.assetId) {
+    const asset = src.media.find((m) => m.id === clip.assetId)
+    return asset ? { asset, time: srcT } : null
+  }
+  const g = src.multicams.find((m) => m.id === clip.multicamId)
+  if (!g) return null
+  if (typeof g.mainAudio !== 'number' || !g.angles[g.mainAudio]) return resolveClip(clip, t, src)
+  const ang = g.angles[g.mainAudio]
   const asset = src.media.find((m) => m.id === ang.assetId)
   return asset ? { asset, time: srcT - ang.offset } : null
 }

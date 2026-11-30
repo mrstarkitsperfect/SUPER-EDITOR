@@ -66,27 +66,47 @@ export interface ProbeInfo {
   height: number;
   fps: number;
   hasAudio: boolean;
+  hasVideo: boolean;
 }
 
 export async function probe(file: string): Promise<ProbeInfo> {
   const r = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]);
   if (r.code !== 0) throw new Error("ffprobe failed: " + r.stderr.slice(-500));
   const j = JSON.parse(r.stdout.toString());
-  const v = j.streams.find((s: any) => s.codec_type === "video");
+  // cover art in mp3/m4a shows up as a one-frame "video" stream; it isn't footage
+  const v = j.streams.find((s: any) => s.codec_type === "video" && !s.disposition?.attached_pic);
   const a = j.streams.find((s: any) => s.codec_type === "audio");
-  if (!v) throw new Error("No video stream found");
+  if (!v && !a) throw new Error("ffprobe failed: no video or audio stream found");
+  const duration = Number(j.format.duration ?? v?.duration ?? a?.duration ?? 0);
+  if (!v) return { duration, width: 0, height: 0, fps: 30, hasAudio: true, hasVideo: false };
   const [n, d] = String(v.avg_frame_rate || v.r_frame_rate || "30/1").split("/").map(Number);
   let width = v.width;
   let height = v.height;
   const rot = Number(v.tags?.rotate ?? v.side_data_list?.find((s: any) => s.rotation != null)?.rotation ?? 0);
   if (Math.abs(rot) === 90 || Math.abs(rot) === 270) [width, height] = [height, width];
-  return {
-    duration: Number(j.format.duration ?? v.duration ?? 0),
-    width,
-    height,
-    fps: d ? n / d : 30,
-    hasAudio: !!a,
-  };
+  return { duration, width, height, fps: d ? n / d : 30, hasAudio: !!a, hasVideo: true };
+}
+
+/** Waveform picture for audio-only files. */
+export async function waveformThumb(file: string, out: string): Promise<void> {
+  await run("ffmpeg", ["-y", "-v", "error", "-i", file, "-filter_complex", "aformat=channel_layouts=mono,showwavespic=s=320x180:colors=0x7c5cff|0x7c5cff,format=yuvj420p", "-frames:v", "1", "-q:v", "4", out]);
+}
+
+/** Mean R/G/B and luma spread of a frame, from a tiny raw RGB grab. */
+export async function frameColor(file: string, at: number): Promise<{ r: number; g: number; b: number; sd: number } | null> {
+  const r = await run("ffmpeg", ["-v", "error", "-ss", String(Math.max(0, at)), "-i", file, "-frames:v", "1", "-vf", "scale=96:54", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+  const px = r.stdout;
+  const count = Math.floor(px.length / 3);
+  if (count < 100) return null;
+  let R = 0, G = 0, B = 0, L = 0, L2 = 0;
+  for (let i = 0; i < count; i++) {
+    const rr = px[i * 3], gg = px[i * 3 + 1], bb = px[i * 3 + 2];
+    R += rr; G += gg; B += bb;
+    const l = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+    L += l; L2 += l * l;
+  }
+  const mean = L / count;
+  return { r: R / count, g: G / count, b: B / count, sd: Math.sqrt(Math.max(0, L2 / count - mean * mean)) };
 }
 
 export async function thumbnail(file: string, out: string, at: number): Promise<void> {
@@ -175,11 +195,15 @@ export async function colorStats(file: string, duration: number): Promise<{ brig
   return { brightness: avg("YAVG"), saturation: avg("SATAVG"), warmth: avg("VAVG") - 128 };
 }
 
-export async function analyze(file: string, duration: number, hasAudio: boolean, onProgress?: (p: number, msg: string) => void): Promise<Analysis> {
-  onProgress?.(0.05, "Detecting cuts");
-  const scenes = await detectScenes(file);
-  onProgress?.(0.4, "Measuring color");
-  const color = await colorStats(file, duration);
+export async function analyze(file: string, duration: number, hasAudio: boolean, onProgress?: (p: number, msg: string) => void, hasVideo = true): Promise<Analysis> {
+  let scenes: number[] = [];
+  let color = { brightness: 0, saturation: 0, warmth: 0 };
+  if (hasVideo) {
+    onProgress?.(0.05, "Detecting cuts");
+    scenes = await detectScenes(file);
+    onProgress?.(0.4, "Measuring color");
+    color = await colorStats(file, duration);
+  }
   let silences: Range[] = [];
   let loud: number | null = null;
   let env: number[] = [];

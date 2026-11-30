@@ -1,8 +1,8 @@
 // Export the timeline to MP4 with one ffmpeg filter graph.
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, ClipItem, EffectItem, FlashItem, Position, SfxItem, TextItem, Timeline } from "../../shared/types.ts";
-import { type Ctx, mainTrack, resolveSource, timelineDuration } from "./engine.ts";
+import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, FlashItem, Position, SfxItem, TextItem, Timeline } from "../../shared/types.ts";
+import { type Ctx, mainTrack, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
 import { run } from "./ffmpeg.ts";
 import { sfxPath } from "./sfx.ts";
 import { assetPath, DIRS, id } from "./store.ts";
@@ -103,6 +103,26 @@ function captionFilters(tl: Timeline, H: number, tmpFiles: string[]): string[] {
   });
 }
 
+/** Camera color match: channel gains, then contrast around mid grey. */
+export function colorFixFilter(f: ColorFix): string {
+  return `colorchannelmixer=rr=${f.r.toFixed(3)}:gg=${f.g.toFixed(3)}:bb=${f.b.toFixed(3)},eq=contrast=${f.contrast.toFixed(3)}:brightness=${f.brightness.toFixed(3)}`;
+}
+
+/** ffmpeg filters for the main-audio fixes (empty string when nothing is on). */
+export function audioChain(a?: AudioSettings): string {
+  if (!a) return "";
+  const f: string[] = [];
+  if (a.channels === "left") f.push("pan=stereo|c0=c0|c1=c0");
+  else if (a.channels === "right") f.push("pan=stereo|c0=c1|c1=c1");
+  else if (a.channels === "mono") f.push("pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1");
+  else if (a.channels === "swap") f.push("pan=stereo|c0=c1|c1=c0");
+  if (a.denoise) f.push("afftdn=nr=12:nf=-30");
+  if (a.voice) f.push("highpass=f=80", "acompressor=threshold=0.1:ratio=3:attack=10:release=250:makeup=1.6");
+  if (a.gainDb) f.push(`volume=${a.gainDb.toFixed(1)}dB`);
+  if (a.normalize) f.push("loudnorm=I=-16:TP=-1.5:LRA=11", "aresample=48000");
+  return f.join(",");
+}
+
 export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: number; range?: [number, number] }, onProgress?: (p: number, m: string) => void): Promise<string> {
   const [W, H] = frameSize(tl.aspect, opts.height ?? 1080);
   const FPS = 30;
@@ -110,7 +130,6 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
   const args: string[] = ["-y", "-hide_banner"];
   const filters: string[] = [];
   const segV: string[] = [];
-  const segA: string[] = [];
   let input = 0;
 
   const v1 = mainTrack(tl);
@@ -120,14 +139,28 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
   const gap = (d: number) => {
     const k = segV.length;
     filters.push(`color=c=black:s=${W}x${H}:r=${FPS}:d=${n(d)},format=yuv420p,setsar=1[gv${k}]`);
-    filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${n(d)}[ga${k}]`);
     segV.push(`[gv${k}]`);
-    segA.push(`[ga${k}]`);
   };
 
+  // Video: one input per clip. Sound is laid out separately so a fixed main-audio source
+  // (a recorder track, one good mic) plays as one continuous piece across camera cuts.
+  type ASeg = { asset: import("../../shared/types.ts").MediaAsset | null; time: number; dur: number; volume: number; start: number };
+  const aSegs: ASeg[] = [];
+  const pushA = (seg: ASeg) => {
+    const p = aSegs[aSegs.length - 1];
+    if (p && p.asset && seg.asset && p.asset.id === seg.asset.id && p.volume === seg.volume &&
+      Math.abs(p.start + p.dur - seg.start) < 0.02 && Math.abs(p.time + p.dur - seg.time) < 0.02) { p.dur += seg.dur; return; }
+    if (p && !p.asset && !seg.asset) { p.dur += seg.dur; return; }
+    aSegs.push(seg);
+  };
+  const gapA = (d: number, at: number) => pushA({ asset: null, time: 0, dur: d, volume: 1, start: at });
+
   for (const c of clips) {
-    if (c.start - cursor > 0.04) gap(c.start - cursor);
+    if (c.start - cursor > 0.04) { gap(c.start - cursor); gapA(c.start - cursor, cursor); }
     const r = resolveSource(c, c.srcIn, ctx);
+    const ra = resolveAudio(c, c.srcIn, ctx);
+    if (ra && ra.asset.hasAudio) pushA({ asset: ra.asset, time: ra.time, dur: c.duration, volume: c.volume ?? 1, start: c.start });
+    else gapA(c.duration, c.start);
     if (!r) { gap(c.duration); cursor = c.start + c.duration; continue; }
     const k = segV.length;
     const startInFile = Math.max(0, r.time);
@@ -135,25 +168,34 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
     args.push("-ss", n(startInFile), "-t", n(c.duration), "-i", assetPath(r.asset));
     const z = Math.max(1, c.zoom || 1);
     const zw = Math.round((W * z) / 2) * 2, zh = Math.round((H * z) / 2) * 2;
+    const g = c.multicamId ? ctx.multicams.find((m) => m.id === c.multicamId) : undefined;
+    const fix = g?.angles.find((a) => a.assetId === r.asset.id)?.color;
     filters.push(
-      `[${input}:v]scale=${zw}:${zh}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${FPS},setsar=1,format=yuv420p` +
+      `[${input}:v]scale=${zw}:${zh}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${FPS},setsar=1` +
+      (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p" +
       (lead > 0 ? `,tpad=start_duration=${n(lead)}:color=black` : "") +
       `,trim=0:${n(c.duration)},setpts=PTS-STARTPTS[v${k}]`,
     );
-    if (r.asset.hasAudio) {
-      filters.push(`[${input}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${c.volume ?? 1}` + (lead > 0 ? `,adelay=${Math.round(lead * 1000)}:all=1` : "") + `,apad,atrim=0:${n(c.duration)},asetpts=PTS-STARTPTS[a${k}]`);
-    } else {
-      filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${n(c.duration)}[a${k}]`);
-    }
     segV.push(`[v${k}]`);
-    segA.push(`[a${k}]`);
     input++;
     cursor = c.start + c.duration;
   }
-  if (total - cursor > 0.04) gap(total - cursor);
+  if (total - cursor > 0.04) { gap(total - cursor); gapA(total - cursor, cursor); }
   if (!segV.length) throw new Error("The timeline is empty");
 
-  filters.push(`${segV.map((v, i) => v + segA[i]).join("")}concat=n=${segV.length}:v=1:a=1[base][mainA]`);
+  aSegs.forEach((sg, i) => {
+    if (!sg.asset) { filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${n(sg.dur)}[ma${i}]`); return; }
+    const startInFile = Math.max(0, sg.time);
+    const lead = Math.max(0, -sg.time);
+    args.push("-ss", n(startInFile), "-t", n(sg.dur), "-i", assetPath(sg.asset));
+    filters.push(`[${input}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${sg.volume}` + (lead > 0 ? `,adelay=${Math.round(lead * 1000)}:all=1` : "") + `,apad,atrim=0:${n(sg.dur)},asetpts=PTS-STARTPTS[ma${i}]`);
+    input++;
+  });
+
+  filters.push(`${segV.join("")}concat=n=${segV.length}:v=1:a=0[base]`);
+  filters.push(`${aSegs.map((_, i) => `[ma${i}]`).join("")}concat=n=${aSegs.length}:v=0:a=1[mainRaw]`);
+  const fixes = audioChain(tl.audio);
+  filters.push(`[mainRaw]${fixes || "anull"}[mainA]`);
 
   const videoTracks = tl.tracks.filter((t) => t.kind === "video" && t.id !== "V1" && !t.hidden).sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
   const effects = videoTracks.flatMap((t) => t.items.filter((i): i is EffectItem => i.type === "effect"));
@@ -226,11 +268,34 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
   chain += "[vout]";
   filters.push(chain);
 
-  // audio: clip audio + sfx
+  // audio: dialogue + imported audio (music beds duck under the dialogue) + sfx
   const a1 = tl.tracks.find((t) => t.id === "A1");
-  const sfx = tl.tracks.filter((t) => t.kind === "audio" && !t.muted).flatMap((t) => t.items.filter((i): i is SfxItem => i.type === "sfx"));
-  const mixIns = [a1?.muted ? null : "[mainA]"].filter(Boolean) as string[];
+  const audioTracks = tl.tracks.filter((t) => t.kind === "audio" && !t.muted);
+  const sfx = audioTracks.flatMap((t) => t.items.filter((i): i is SfxItem => i.type === "sfx"));
+  const files = audioTracks.flatMap((t) => t.items.filter((i): i is AudioItem => i.type === "audio"));
+  const mixIns: string[] = [];
+  const ducked: string[] = [];
+  for (const f of files) {
+    const asset = ctx.media.find((m) => m.id === f.assetId);
+    if (!asset?.hasAudio) continue;
+    args.push("-ss", n(Math.max(0, f.srcIn)), "-t", n(f.duration), "-i", assetPath(asset));
+    const fi = Math.min(f.fadeIn || 0, f.duration / 2), fo = Math.min(f.fadeOut || 0, f.duration / 2);
+    filters.push(
+      `[${input}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${f.volume ?? 1}` +
+      (fi > 0.01 ? `,afade=t=in:st=0:d=${n(fi)}` : "") + (fo > 0.01 ? `,afade=t=out:st=${n(f.duration - fo)}:d=${n(fo)}` : "") +
+      `,adelay=${Math.round(f.start * 1000)}:all=1[f${input}]`,
+    );
+    (f.duck && !a1?.muted ? ducked : mixIns).push(`[f${input}]`);
+    input++;
+  }
   if (a1?.muted) filters.push(`[mainA]anullsink`);
+  else if (ducked.length) {
+    // music drops ~12 dB while anyone talks and comes back up in the gaps
+    filters.push(`[mainA]asplit=2[dlg][key]`);
+    filters.push(`${ducked.join("")}amix=inputs=${ducked.length}:normalize=0:duration=longest,apad,atrim=0:${n(total)}[bed]`);
+    filters.push(`[bed][key]sidechaincompress=threshold=0.02:ratio=6:attack=30:release=600:makeup=1[bedduck]`);
+    mixIns.unshift("[dlg]", "[bedduck]");
+  } else mixIns.unshift("[mainA]");
   for (const s of sfx) {
     args.push("-i", sfxPath(s.sound));
     const ms = Math.round(s.start * 1000);
@@ -239,7 +304,7 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
     input++;
   }
   if (mixIns.length) {
-    filters.push(`${mixIns.join("")}amix=inputs=${mixIns.length}:normalize=0:duration=first,alimiter=limit=0.95[aout]`);
+    filters.push(`${mixIns.join("")}amix=inputs=${mixIns.length}:normalize=0:duration=longest,apad,atrim=0:${n(total)},alimiter=limit=0.95[aout]`);
   } else {
     filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${n(total)}[aout]`);
   }
@@ -247,7 +312,7 @@ export async function renderTimeline(tl: Timeline, ctx: Ctx, opts: { height?: nu
   const script = path.join(DIRS.tmp, `${id("fg")}.txt`);
   fs.writeFileSync(script, filters.join(";\n"));
   tmpFiles.push(script);
-  const out = path.join(DIRS.exports, `stylecut-${new Date().toISOString().replace(/[:.]/g, "-")}.mp4`);
+  const out = path.join(DIRS.exports, `stark-choppa-${new Date().toISOString().replace(/[:.]/g, "-")}.mp4`);
   args.push("-filter_complex_script", script, "-map", "[vout]", "-map", "[aout]");
   if (opts.range) args.push("-ss", n(opts.range[0]), "-to", n(opts.range[1]));
   args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", n(total), out);

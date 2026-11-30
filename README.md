@@ -1,8 +1,8 @@
-# Stylecut
+# Stark Choppa
 
-A prompt-driven AI video editor. Describe the edit in plain English and Stylecut builds it on a real multi-track timeline. It can also learn an editing style from any reference video, cut multicam footage like a pro NLE, find shorts in long videos, and schedule posts to your social accounts.
+A prompt-driven AI video editor. Describe the edit in plain English and Stark Choppa builds it on a real multi-track timeline. It can also learn an editing style from any reference video, cut multicam footage like a pro NLE, find shorts in long videos, and schedule posts to your social accounts.
 
-![Stylecut editor](docs/editor.png)
+![Stark Choppa editor](docs/editor.png)
 
 ## What it does
 
@@ -10,9 +10,11 @@ A prompt-driven AI video editor. Describe the edit in plain English and Stylecut
 | --- | --- |
 | **Prompt box** | "Top left, drop down #1, #2… every time I mention the tip number, slide up at the end of that clip, put them on V6, ding on each." Claude turns requests into timeline operations: animated text, counters (with linear / exponential easing), flashes, sound effects, style changes, pause removal, aspect changes. Uses the transcript to time things to what you say. |
 | **Multi-track timeline** | V1 main cut plus overlay tracks V2+, audio tracks A1+ with waveforms. Split (S), trim, delete with ripple, drag items between tracks, undo/redo, hide/mute tracks, drag sounds from the library. |
-| **Style learning** | Paste a link (YouTube, TikTok, Instagram, Vimeo… via yt-dlp) or upload a file. Stylecut measures cut pace, shot length distribution, pause trimming, loudness, color and framing; Claude studies sampled frames for captions, punch-ins and graphics. Saved as a preset, grouped by **video type** or **creator**, editable. |
+| **Style learning** | Paste a link (YouTube, TikTok, Instagram, Vimeo… via yt-dlp) or upload a file. Stark Choppa measures cut pace, shot length distribution, pause trimming, loudness, color and framing; Claude studies sampled frames for captions, punch-ins and graphics. Saved as a preset, grouped by **video type** or **creator**, editable. |
 | **Apply a style** | Re-cuts your footage: removes pauses, cuts to the learned rhythm (snapping to natural scene changes), adds punch-in zooms, sets aspect, color grade and caption style. |
-| **Multicam** | Select 2+ angles and Stylecut syncs them automatically by audio cross-correlation. A live angle viewer shows every camera; click or press 1–9 to cut to an angle at the playhead. Auto-switching picks the camera whose speaker is loudest. |
+| **Multicam** | Select 2+ angles and Stark Choppa syncs them automatically by audio cross-correlation. A live angle viewer shows every camera; click or press 1–9 to cut to an angle at the playhead. Auto-switching picks the camera whose speaker is loudest. |
+| **Full podcasts** | Auto edit spots a multicam or long recording and keeps the whole conversation: it trims only the dead air where recording starts and stops (Claude double-checks with the transcript when keys are set), cuts cameras just before whoever starts talking (no shot under ~2s, wide shot for crosstalk, short cutaways on long answers) and color matches every camera to one reference. |
+| **Audio** | Pick which camera or recorder track is the sound for the whole edit. One-click fixes: fill left with right (and the reverse), mono, swap L/R, level, even out volume, clear voice, reduce noise. Import music or voice-overs (wav, mp3, m4a, flac…) onto audio tracks with volume, fades and automatic lowering under speech. |
 | **Auto clips** | Scores a long video for energy, speech density and visual change (or, with a transcript, Claude picks hook-to-payoff moments). Open any clip as a 9:16 short with captions. |
 | **Export** | Renders the whole timeline with ffmpeg: crops/zooms, grade, animated text and counters, flashes, burned-in captions, mixed sound effects. |
 | **Schedule** | Personal social calendar: accounts, a composer, a week view and a queue. YouTube can auto-post with your own API credentials. Other platforms run in reminder mode: when it's time you get a notification with the video and caption ready. |
@@ -51,7 +53,8 @@ npm run build && npm start   # serves the built editor from http://localhost:878
 
 | Variable | Enables |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | Claude for the prompt box, style descriptions and smart clip picking. Without it, Stylecut uses measured styles and a rule-based prompt parser. |
+| `ANTHROPIC_API_KEY` | Claude for the prompt box, style descriptions and smart clip picking. Without it, Stark Choppa uses measured styles and a rule-based prompt parser. |
+| `ANTHROPIC_WORKSPACE_ID` | Only needed if Claude says your key "is not scoped to a workspace". Easier fix: make a regular key (starts with `sk-ant-api`) in the Claude Console under Settings > API keys. |
 | `ELEVENLABS_API_KEY` | Word-level transcripts (captions, "when I say X" prompts, transcript-aware clips). |
 | `YOUTUBE_CLIENT_ID` / `_SECRET` / `_REFRESH_TOKEN` | YouTube auto-posting. Create an OAuth client in Google Cloud, enable YouTube Data API v3, and get a refresh token with the `youtube.upload` scope (for example with the OAuth Playground). Uploads are private by default (`YOUTUBE_PRIVACY`). |
 
@@ -78,4 +81,4 @@ Data lives in `server/data/` (media, thumbnails, exports, `db.json`).
 ## Notes
 
 - Only analyze reference videos you have the right to use; check each platform's terms before downloading from links. Reference files are deleted after analysis by default (only the measurements are kept).
-- Stylecut is an original product. It is inspired by the category (prompt-based editors, multicam NLEs, clip finders) but shares no code, branding or assets with any of them.
+- Stark Choppa is an original product (formerly Stylecut). It is inspired by the category (prompt-based editors, multicam NLEs, clip finders) but shares no code, branding or assets with any of them.

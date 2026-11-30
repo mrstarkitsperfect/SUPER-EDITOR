@@ -74,7 +74,7 @@ export function SchedulePage({ accounts, posts, platforms, onChanged, notify }: 
           <button className="primary" onClick={addAccount}>Add</button>
         </div>
         <p className="hint">
-          {platforms.youtube ? 'YouTube auto-posting is on.' : 'YouTube can auto-post once you add your Google API credentials to the server (see README).'} TikTok and Instagram auto-posting need an approved developer app; until then Stylecut reminds you when it's time and has the video and caption ready to paste.
+          {platforms.youtube ? 'YouTube auto-posting is on.' : 'YouTube can auto-post once you add your Google API credentials to the server (see README).'} TikTok and Instagram auto-posting need an approved developer app; until then Stark Choppa reminds you when it's time and has the video and caption ready to paste.
         </p>
       </section>
 

@@ -11,8 +11,23 @@ export function aiEnabled() {
 }
 
 function getClient() {
-  if (!client) client = new Anthropic();
+  if (!client) {
+    // Keys that aren't tied to one workspace need to say which workspace to bill.
+    const ws = process.env.ANTHROPIC_WORKSPACE_ID?.trim();
+    client = new Anthropic(ws ? { defaultHeaders: { "anthropic-workspace-id": ws } } : {});
+  }
   return client;
+}
+
+/** Turns raw API errors into something a person can act on. */
+export function friendlyAIError(e: unknown): string {
+  const msg = (e as Error)?.message ?? String(e);
+  if (/anthropic-workspace-id|not scoped to a workspace/i.test(msg)) {
+    return "Your Claude key isn't tied to a workspace. Either make a regular API key in the Claude Console (Settings > API keys, it starts with sk-ant-api) and put it in server/.env as ANTHROPIC_API_KEY, or add ANTHROPIC_WORKSPACE_ID=<your workspace id> to server/.env. Then restart the server.";
+  }
+  if (/authentication_error|invalid x-api-key|401/i.test(msg)) return "Claude rejected the API key. Check ANTHROPIC_API_KEY in server/.env and restart the server.";
+  if (/credit balance|billing/i.test(msg)) return "Your Claude account is out of credits. Add credits in the Claude Console, then try again.";
+  return msg;
 }
 
 /**
@@ -31,7 +46,7 @@ export async function askStructured<S extends z.ZodType>(
     output_config: { effort: opts.effort ?? "medium", format: betaZodOutputFormat(schema) },
     system: opts.system,
     messages: [{ role: "user", content: opts.content }],
-  } as Parameters<Anthropic["beta"]["messages"]["parse"]>[0]);
+  } as Parameters<Anthropic["beta"]["messages"]["parse"]>[0]).catch((e: unknown) => { throw new Error(friendlyAIError(e)); });
   if (res.stop_reason === "refusal") throw new Error("Claude declined this request");
   if (res.parsed_output == null) throw new Error("Claude returned no parseable output");
   return res.parsed_output as z.infer<S>;

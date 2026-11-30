@@ -4,6 +4,7 @@ import type {
   Analysis, ClipItem, MediaAsset, MulticamGroup, PlanParams, Range, StyleProfile,
   Timeline, TimelineItem, Track, Transcript,
 } from "../../shared/types.ts";
+import { podcastEdit, type PodcastBounds } from "./podcast.ts";
 import { id } from "./store.ts";
 
 export interface Ctx {
@@ -71,9 +72,30 @@ export function resolveSource(clip: Pick<ClipItem, "assetId" | "multicamId" | "a
   }
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return null;
-  const angle = g.angles[clip.angle ?? 0] ?? g.angles[0];
-  const asset = ctx.media.find((m) => m.id === angle.assetId);
-  return asset ? { asset, time: t - angle.offset } : null;
+  // audio-only angles (a recorder track) have no picture: show the first camera instead
+  const pick = (i: number) => {
+    const ang = g.angles[i];
+    const asset = ang && ctx.media.find((m) => m.id === ang.assetId);
+    return asset && asset.hasVideo !== false ? { asset, time: t - ang.offset } : null;
+  };
+  const want = clip.angle ?? 0;
+  if (pick(want)) return pick(want);
+  for (let i = 0; i < g.angles.length; i++) if (pick(i)) return pick(i);
+  return null;
+}
+
+/** Where a clip's sound comes from: the group's main audio angle when one is set, else the clip's own source. */
+export function resolveAudio(clip: Pick<ClipItem, "assetId" | "multicamId" | "angle">, t: number, ctx: Ctx): (Resolved & { angle?: number }) | null {
+  if (clip.assetId) {
+    const asset = ctx.media.find((m) => m.id === clip.assetId);
+    return asset ? { asset, time: t } : null;
+  }
+  const g = ctx.multicams.find((m) => m.id === clip.multicamId);
+  if (!g) return null;
+  const i = typeof g.mainAudio === "number" && g.angles[g.mainAudio] ? g.mainAudio : (clip.angle ?? 0);
+  const ang = g.angles[i] ?? g.angles[0];
+  const asset = ctx.media.find((m) => m.id === ang.assetId);
+  return asset ? { asset, time: t - ang.offset, angle: i } : null;
 }
 
 export function sourceDuration(clip: Pick<ClipItem, "assetId" | "multicamId">, ctx: Ctx): number {
@@ -90,7 +112,7 @@ function sourceAnalysis(clip: ClipItem, ctx: Ctx): { analysis?: Analysis; shift:
   return { analysis: a?.analysis, shift: g.angles[0].offset };
 }
 
-function sourceTranscript(clip: ClipItem, ctx: Ctx): { transcript?: Transcript; shift: number } {
+export function sourceTranscript(clip: ClipItem, ctx: Ctx): { transcript?: Transcript; shift: number } {
   if (clip.assetId) return { transcript: ctx.media.find((m) => m.id === clip.assetId)?.transcript, shift: 0 };
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return { shift: 0 };
@@ -150,6 +172,14 @@ const round = (x: number) => Math.round(x * 1000) / 1000;
 
 /** Base timeline: each asset / multicam back to back on V1. */
 export function appendSource(tl: Timeline, src: { assetId?: string; multicamId?: string }, ctx: Ctx) {
+  const asset = src.assetId ? ctx.media.find((m) => m.id === src.assetId) : undefined;
+  if (asset && asset.hasVideo === false) {
+    // audio files (music, a voice-over) go under the picture on A2+, starting at the top, lowered under speech
+    let n = 2;
+    while (ensureTrack(tl, `A${n}`).items.some((i) => i.start < asset.duration) && n < 6) n++;
+    ensureTrack(tl, `A${n}`).items.push({ id: id("it"), type: "audio", assetId: asset.id, start: 0, duration: round(asset.duration), srcIn: 0, volume: 0.6, fadeIn: 1, fadeOut: 2, duck: true });
+    return;
+  }
   const v1 = mainTrack(tl);
   const dur = sourceDuration(src, ctx);
   if (!dur) return;
@@ -173,6 +203,7 @@ export function profileToParams(p: StyleProfile): PlanParams {
     transition: p.transition,
     maxDuration: null,
     multicamAutoSwitch: true,
+    mode: p.mode ?? "standard",
   };
 }
 
@@ -233,7 +264,15 @@ export function loudestAngle(g: MulticamGroup, r: Range, ctx: Ctx): number {
   return best;
 }
 
-export function applyStyle(tl: Timeline, params: PlanParams, ctx: Ctx): string[] {
+export function applyStyle(tl: Timeline, params: PlanParams, ctx: Ctx, bounds?: PodcastBounds): string[] {
+  if (params.mode === "podcast") {
+    const notes = podcastEdit(tl, params, ctx, bounds);
+    tl.aspect = params.aspect;
+    tl.color = { ...params.color };
+    tl.captions = { ...params.captions };
+    buildCaptionCues(tl, ctx);
+    return notes;
+  }
   const notes: string[] = [];
   const v1 = mainTrack(tl);
   const before = v1.items.reduce((s, i) => s + i.duration, 0);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClipItem, ClipSuggestion, EditResult, Region, Timeline } from '../../shared/types'
-import { api, isVideoFile, isVideoLink, waitJob, type AppState } from './api'
+import type { ClipItem, ClipSuggestion, EditResult, MulticamGroup, Region, Timeline } from '../../shared/types'
+import { api, isMediaFile, isVideoLink, waitJob, type AppState } from './api'
 import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
 import { Activity, type Upload } from './components/Activity'
 import { StylePanel } from './components/StylePanel'
@@ -10,11 +10,13 @@ import { MediaBin } from './components/MediaBin'
 import { MulticamStrip } from './components/MulticamStrip'
 import { Preview } from './components/Preview'
 import { PromptBox } from './components/PromptBox'
-import { TimelineView } from './components/TimelineView'
+import { TimelineView, type Tool } from './components/TimelineView'
+import { ContextMenu, type MenuEntry } from './components/ContextMenu'
+import { allIds, closeGaps, copyItems, duplicateItems, editPoints, FRAME, nudge, pasteItems, removePauses, rippleDelete, splitSelected, trimToPlayhead, type Clipboard } from './edit'
 import { ClipsPage } from './pages/ClipsPage'
 import { SchedulePage } from './pages/SchedulePage'
 import { StylesPage } from './pages/StylesPage'
-import { deleteItems, duration, ensureTrack, itemAt, splitAt, uid } from './timeline'
+import { deleteItems, duration, ensureTrack, findItem, itemAt, splitAt, uid } from './timeline'
 
 type Tab = 'edit' | 'clips' | 'styles' | 'schedule'
 interface Toast { id: number; msg: string; kind: 'error' | 'ok' | 'info' }
@@ -66,7 +68,7 @@ export default function App() {
       for (const p of s.posts) {
         if (ready.has(p.id) && !readyPosts.current.has(p.id)) {
           notify(`Time to post "${p.title || 'your video'}". Open Schedule to download it and copy the caption.`, 'ok')
-          if ('Notification' in window && Notification.permission === 'granted') new Notification('Stylecut: time to post', { body: p.title || p.caption })
+          if ('Notification' in window && Notification.permission === 'granted') new Notification('Stark Choppa: time to post', { body: p.title || p.caption })
         }
       }
     }
@@ -74,7 +76,7 @@ export default function App() {
   }, [notify])
 
   useEffect(() => {
-    void refresh().catch((e) => notify(`Can't reach the Stylecut server: ${(e as Error).message}`, 'error'))
+    void refresh().catch((e) => notify(`Can't reach the Stark Choppa server: ${(e as Error).message}`, 'error'))
     const iv = setInterval(() => void refresh().catch(() => {}), 30_000)
     return () => clearInterval(iv)
   }, [refresh, notify])
@@ -140,33 +142,160 @@ export default function App() {
     })
   }, [clipUnder, playhead, change])
 
-  // keyboard shortcuts
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName
-      if (tab !== 'edit' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (e.key === ' ') { e.preventDefault(); setPlaying((p) => !p) }
-      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
-      else if (e.key === 's' || e.key === 'S') {
-        change((d) => {
-          const tracks = selected.length ? d.tracks.filter((t) => t.items.some((i) => selected.includes(i.id))).map((t) => t.id) : ['V1']
-          tracks.forEach((tid) => splitAt(d, tid, playhead))
-        })
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selected.length) {
-        change((d) => deleteItems(d, new Set(selected)))
-        setSelected([])
-      } else if (/^[1-9]$/.test(e.key) && mcGroup && Number(e.key) <= mcGroup.angles.length) {
-        switchAngle(Number(e.key) - 1)
-      } else if (e.key === 'ArrowLeft') setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / 30)))
-      else if (e.key === 'ArrowRight') setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / 30))
-      else if (e.key === 'Home') setPlayhead(0)
-      else if ((e.key === 'a' || e.key === 'A') && !e.metaKey && !e.ctrlKey) { e.preventDefault(); setAutoOpen({}) }
-      else if (e.key === '?') setHelpOpen((h) => !h)
-      else if (e.key === 'Escape') { setHelpOpen(false); setAutoOpen(null); setSelected([]) }
+  // ---------- timeline editing (shortcuts, toolbar, right-click) ----------
+  const [tool, setTool] = useState<Tool>('select')
+  const [snap, setSnap] = useState(true)
+  const [menu, setMenu] = useState<{ x: number; y: number; time: number; trackId: string; itemId?: string } | null>(null)
+  const clipboard = useRef<Clipboard | null>(null)
+  const [canPaste, setCanPaste] = useState(false)
+  /** Which copy is newer, so Ctrl+V pastes what you copied last. */
+  const lastCopy = useRef<'clips' | 'style' | null>(null)
+
+  /** Run an edit on a copy of the timeline and keep the result (one undo step). */
+  const editNow = <R,>(fn: (d: Timeline) => R): R | undefined => {
+    if (!tl) return undefined
+    const draft = structuredClone(tl)
+    const r = fn(draft)
+    replaceTimeline(draft)
+    return r
+  }
+  const copySel = (ids = selected) => {
+    if (!tl || !ids.length) return false
+    const cb = copyItems(tl, ids)
+    if (!cb) return false
+    clipboard.current = cb
+    lastCopy.current = 'clips'
+    setCanPaste(true)
+    return true
+  }
+  const pasteAt = (at = playhead) => {
+    if (!clipboard.current) return
+    const ids = editNow((d) => pasteItems(d, clipboard.current!, at))
+    if (ids) setSelected(ids)
+  }
+  const command = (c: 'split' | 'delete' | 'ripple-delete' | 'copy' | 'cut' | 'paste' | 'duplicate' | 'close-gaps', at = playhead, ids = selected) => {
+    if (!tl) return
+    if (c === 'split') editNow((d) => splitSelected(d, ids, at))
+    else if (c === 'copy') { if (copySel(ids)) notify(`Copied ${ids.length} item${ids.length > 1 ? 's' : ''}. Ctrl+V pastes at the playhead.`, 'info') }
+    else if (c === 'cut') { if (copySel(ids)) { editNow((d) => deleteItems(d, new Set(ids))); setSelected([]) } }
+    else if (c === 'paste') pasteAt(at)
+    else if (c === 'duplicate') { const n = editNow((d) => duplicateItems(d, ids)); if (n?.length) setSelected(n) }
+    else if (c === 'delete') { editNow((d) => deleteItems(d, new Set(ids))); setSelected([]) }
+    else if (c === 'ripple-delete') { editNow((d) => rippleDelete(d, ids)); setSelected([]) }
+    else if (c === 'close-gaps') editNow((d) => closeGaps(d, ids.length ? d.tracks.filter((t) => t.items.some((i) => ids.includes(i.id))).map((t) => t.id) : undefined))
+  }
+
+  /** Right-click menu: the standard edits, plus Stark Choppa's own tools for what you clicked. */
+  const menuEntries = (m: { time: number; trackId: string; itemId?: string }): MenuEntry[] => {
+    if (!tl) return []
+    const ids = m.itemId ? (selected.includes(m.itemId) ? selected : [m.itemId]) : []
+    const item = m.itemId ? findItem(tl, m.itemId) : undefined
+    const n = ids.length
+    const out: MenuEntry[] = []
+    if (n) {
+      out.push(
+        { label: 'Split here', hint: 'S', onClick: () => command('split', m.time, ids) },
+        { label: n > 1 ? `Cut ${n} items` : 'Cut', hint: 'X', onClick: () => command('cut', m.time, ids) },
+        { label: n > 1 ? `Copy ${n} items` : 'Copy', hint: 'Ctrl+C', onClick: () => command('copy', m.time, ids) },
+        { label: 'Paste here', hint: 'Ctrl+V', disabled: !canPaste, onClick: () => pasteAt(m.time) },
+        { label: 'Duplicate', hint: 'Ctrl+D', onClick: () => command('duplicate', m.time, ids) },
+        { label: 'Delete', hint: 'Del', onClick: () => command('delete', m.time, ids) },
+        { label: 'Delete and close the gap', hint: 'Shift+Del', onClick: () => command('ripple-delete', m.time, ids) },
+      )
+    } else {
+      out.push(
+        { label: 'Paste here', hint: 'Ctrl+V', disabled: !canPaste, onClick: () => pasteAt(m.time) },
+        { label: 'Select all', hint: 'Ctrl+A', onClick: () => setSelected(allIds(tl)) },
+        { label: `Close gaps on ${m.trackId}`, onClick: () => editNow((d) => closeGaps(d, [m.trackId])) },
+      )
+      if (m.trackId.startsWith('V') && m.trackId !== 'V1') {
+        out.push(
+          { label: 'Add text here', onClick: () => { const id = uid(); editNow((d) => { ensureTrack(d, m.trackId).items.push({ id, type: 'text', start: Math.round(m.time * 100) / 100, duration: 2.5, text: 'Your text', position: 'top-center', size: 9, color: '#ffffff', bold: true, animIn: 'drop-down', animOut: 'slide-up' }) }); setSelected([id]) } },
+          { label: 'Add a white flash here', onClick: () => editNow((d) => { ensureTrack(d, m.trackId).items.push({ id: uid(), type: 'flash', start: Math.round(m.time * 100) / 100, duration: 0.25, color: '#ffffff' }) }) },
+        )
+      }
     }
+    const clips = ids.map((id) => findItem(tl, id)).filter((i): i is ClipItem => i?.type === 'clip')
+    if (clips.length) {
+      out.push({ kind: 'heading', label: 'Stark Choppa tools' })
+      out.push({ label: 'Remove pauses in this clip', hint: 'local', onClick: () => {
+        const cut = editNow((d) => removePauses(d, clips.map((c) => c.id), sources))
+        notify(cut ? `Removed ${cut.toFixed(1)}s of pauses` : 'No pauses longer than 0.5s in that clip', cut ? 'ok' : 'info')
+      } })
+      const zoomed = clips.every((c) => c.zoom > 1.01)
+      out.push({ label: zoomed ? 'Reset zoom' : 'Punch in (1.15×)', onClick: () => editNow((d) => { for (const c of clips) { const x = findItem(d, c.id); if (x?.type === 'clip') x.zoom = zoomed ? 1 : 1.15 } }) })
+      const muted = clips.every((c) => c.volume === 0)
+      out.push({ label: muted ? 'Unmute' : 'Mute', onClick: () => editNow((d) => { for (const c of clips) { const x = findItem(d, c.id); if (x?.type === 'clip') x.volume = muted ? 1 : 0 } }) })
+      const g = clips[0].multicamId ? sources.multicams.find((x) => x.id === clips[0].multicamId) : undefined
+      if (g) {
+        g.angles.forEach((a, i) => {
+          if (state?.media.find((mm) => mm.id === a.assetId)?.hasVideo === false) return
+          out.push({ label: `Switch to ${a.label}`, hint: String(i + 1), disabled: clips.every((c) => (c.angle ?? 0) === i), onClick: () => editNow((d) => { for (const c of clips) { const x = findItem(d, c.id); if (x?.type === 'clip') x.angle = i } }) })
+        })
+      }
+    }
+    if (n) {
+      const ai = (label: string, prompt: string) => ({ label, onClick: () => void runPrompt(prompt, undefined, ids) })
+      out.push({ kind: 'heading', label: state?.capabilities.ai ? 'Ask Claude' : 'Quick adds' })
+      if (item?.type === 'text') out.push(ai('Drop in, slide out', 'Make this drop down in and slide up out'), ai('Flash + ding at the end', 'Flash white and add a louder ding when this ends'))
+      else out.push(
+        ai('Bold title on top', 'Add a bold title at the top of this clip that drops down in'),
+        ai('Ding + flash at the end', 'Add a ding and a white flash at the end of this clip'),
+        ai('Shake on the hit', 'Add a quick camera shake in the middle of this clip'),
+      )
+      out.push({ label: 'Describe something else…', hint: '/', onClick: () => (document.querySelector('.prompt textarea') as HTMLTextAreaElement | null)?.focus() })
+    }
+    return out
+  }
+
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  keyRef.current = (e: KeyboardEvent) => {
+    const tag = (e.target as HTMLElement)?.tagName
+    if (tab !== 'edit' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return
+    const mod = e.metaKey || e.ctrlKey
+    const k = e.key.toLowerCase()
+    const done = () => e.preventDefault()
+    if (e.key === ' ') { done(); setPlaying((p) => !p) }
+    else if (mod && k === 'z') { done(); if (e.shiftKey) redo(); else undo() }
+    else if (mod && k === 'y') { done(); redo() }
+    else if (mod && k === 'a') { done(); if (tl) setSelected(allIds(tl)) }
+    else if (mod && k === 'c') { if (selected.length) { done(); command('copy') } }
+    else if (mod && k === 'x') { if (selected.length) { done(); command('cut') } }
+    else if (mod && k === 'd') { done(); command('duplicate') }
+    else if (mod && k === 'k') { done(); command('split') }
+    else if (mod) return // leave Ctrl+V to the paste handler, and browser shortcuts alone
+    else if (k === 'x') { if (selected.length) command('cut') }
+    else if (k === 's') command('split')
+    else if (e.key === 'Delete' || e.key === 'Backspace') { if (selected.length) { done(); command(e.shiftKey ? 'ripple-delete' : 'delete') } }
+    else if (k === 'q' || k === 'w') { editNow((d) => trimToPlayhead(d, selected, playhead, k === 'q' ? 'start' : 'end')) }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      done()
+      if (!tl) return
+      const pts = editPoints(tl)
+      const next = e.key === 'ArrowDown' ? pts.find((p) => p > playhead + 0.01) : [...pts].reverse().find((p) => p < playhead - 0.01)
+      if (next != null) { setPlaying(false); setPlayhead(next) }
+    }
+    else if (e.key === ',' || e.key === '.') { if (selected.length) editNow((d) => nudge(d, selected, (e.key === ',' ? -1 : 1) * FRAME * (e.shiftKey ? 10 : 1))) }
+    else if (k === 'j') { setPlaying(false); setPlayhead((t) => Math.max(0, t - 2)) }
+    else if (k === 'k') setPlaying(false)
+    else if (k === 'l') setPlaying(true)
+    else if (k === 'v') setTool('select')
+    else if (k === 'b' || k === 'c') setTool((t) => (t === 'blade' ? 'select' : 'blade'))
+    else if (k === 'n') { setSnap((v) => { notify(v ? 'Snapping off' : 'Snapping on', 'info'); return !v }) }
+    else if (/^[1-9]$/.test(e.key) && mcGroup && Number(e.key) <= mcGroup.angles.length && state?.media.find((m) => m.id === mcGroup.angles[Number(e.key) - 1].assetId)?.hasVideo !== false) switchAngle(Number(e.key) - 1)
+    else if (e.key === 'ArrowLeft') setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : FRAME)))
+    else if (e.key === 'ArrowRight') setPlayhead((t) => t + (e.shiftKey ? 1 : FRAME))
+    else if (e.key === 'Home') setPlayhead(0)
+    else if (e.key === 'End') { if (tl) setPlayhead(duration(tl)) }
+    else if (k === 'a') { done(); setAutoOpen({}) }
+    else if (e.key === '?') setHelpOpen((h) => !h)
+    else if (e.key === 'Escape') { setHelpOpen(false); setAutoOpen(null); setSelected([]); setTool('select'); setMenu(null) }
+  }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyRef.current(e)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tab, selected, playhead, change, undo, redo, mcGroup, switchAngle])
+  }, [])
 
   // Dropping files anywhere imports them, instead of the browser opening the video in a new tab.
   const uploadRef = useRef<(f: File[]) => void>(() => {})
@@ -185,9 +314,9 @@ export default function App() {
 
   // ---------- actions ----------
   const upload = async (all: File[]) => {
-    const files = all.filter(isVideoFile)
+    const files = all.filter(isMediaFile)
     const skipped = all.length - files.length
-    if (skipped) notify(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't videos" : "isn't a video"}`, 'error')
+    if (skipped) notify(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't video or audio" : "isn't video or audio"}`, 'error')
     if (!files.length) return
     setActivityOpen(true)
     // one request per file: each gets its own progress, and one bad file doesn't sink the rest
@@ -227,7 +356,28 @@ export default function App() {
         const tr = trackId.startsWith('A') && trackId !== 'A1' ? ensureTrack(d, trackId) : ensureTrack(d, 'A2')
         tr.items.push({ id: uid(), type: 'sfx', start: Math.round(time * 100) / 100, duration: info?.duration ?? 1, sound: data.sfx!, volume: 1 })
       })
+    } else if (data.assetId && state?.media.find((m) => m.id === data.assetId)?.hasVideo === false) {
+      // audio files (music, voice-over) go on an audio track where they were dropped
+      const asset = state.media.find((m) => m.id === data.assetId)!
+      change((d) => {
+        const tr = trackId.startsWith('A') && trackId !== 'A1' ? ensureTrack(d, trackId) : ensureTrack(d, 'A2')
+        tr.items.push({ id: uid(), type: 'audio', assetId: asset.id, start: Math.round(time * 100) / 100, duration: asset.duration, srcIn: 0, volume: 0.6, fadeIn: 1, fadeOut: 2, duck: true })
+      })
     } else void append(data)
+  }
+
+  const updateMulticam = async (id: string, patch: Partial<MulticamGroup>) => {
+    // show it right away, then save
+    setState((st) => st && { ...st, multicams: st.multicams.map((g) => (g.id === id ? { ...g, ...patch } : g)) })
+    try { await api.updateMulticam(id, patch) } catch (e) { notify((e as Error).message, 'error'); void refresh() }
+  }
+  const matchColors = async (id: string, ref: number) => {
+    try {
+      const { jobId } = await api.matchColors(id, ref)
+      await waitJob(jobId)
+      await refresh()
+      notify('Cameras color matched', 'ok')
+    } catch (e) { notify((e as Error).message, 'error') }
   }
 
   const timelineEmpty = !tl || tl.tracks.every((t) => !t.items.length)
@@ -252,7 +402,7 @@ export default function App() {
     }
   }
 
-  const runPrompt = async (prompt: string, presetId?: string) => {
+  const runPrompt = async (prompt: string, presetId?: string, ids: string[] = selected) => {
     if (!tl) return
     if (timelineEmpty && state?.media.length) {
       const looksLikeAuto = /^auto edit/i.test(prompt)
@@ -262,7 +412,7 @@ export default function App() {
     setPromptBusy('Sending')
     setPromptResult(null)
     try {
-      const { jobId } = await api.prompt({ prompt, timeline: tl, presetId, selectedItemIds: selected, playhead, regions, history })
+      const { jobId } = await api.prompt({ prompt, timeline: tl, presetId, selectedItemIds: ids, playhead, regions, history })
       const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
       replaceTimeline(r.timeline)
       setPromptResult(r)
@@ -284,6 +434,7 @@ export default function App() {
 
   const copyStyle = (presetId: string) => {
     setCopiedStyleId(presetId)
+    lastCopy.current = 'style'
     const p = state?.presets.find((x) => x.id === presetId)
     notify(`Copied "${p?.name ?? 'style'}". Press Ctrl+V on the editor (or the Paste chip) to apply it.`, 'ok')
   }
@@ -294,10 +445,11 @@ export default function App() {
   pasteRef.current = (e: ClipboardEvent) => {
     const tag = (e.target as HTMLElement)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tab !== 'edit') return
-    const files = [...(e.clipboardData?.files ?? [])].filter(isVideoFile)
+    const files = [...(e.clipboardData?.files ?? [])].filter(isMediaFile)
     const text = e.clipboardData?.getData('text') ?? ''
     if (files.length) { e.preventDefault(); void upload(files) }
     else if (isVideoLink(text)) { e.preventDefault(); setBinTab('styles'); setIncomingRef((r) => ({ url: text.trim(), n: (r?.n ?? 0) + 1 })); notify('Learning the style from that link…') }
+    else if (lastCopy.current === 'clips' && clipboard.current) { e.preventDefault(); pasteAt() }
     else if (copiedStyleId) { e.preventDefault(); pasteStyle() }
   }
   useEffect(() => {
@@ -348,7 +500,7 @@ export default function App() {
   }
 
   if (!state || !tl) {
-    return <div className="loading"><div className="logo big">Stylecut</div><p>Connecting to the server…</p></div>
+    return <div className="loading"><div className="logo big">Stark Choppa</div><p>Connecting to the server…</p></div>
   }
 
   return (
@@ -356,7 +508,7 @@ export default function App() {
       <header className="topbar">
         <div className="logo">
           <svg viewBox="0 0 32 32" width="22" height="22"><path d="M5 23 L12 9 L17 18 L21 12 L27 23" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          Stylecut
+          Stark Choppa
         </div>
         <nav className="tabs">
           {(['edit', 'clips', 'styles', 'schedule'] as Tab[]).map((t) => (
@@ -426,7 +578,7 @@ export default function App() {
           />
           <section className="center">
             {timelineEmpty && state.media.length > 0 ? (
-              <AutoEdit media={state.media} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
+              <AutoEdit media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
             ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />}
             {!timelineEmpty && <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
@@ -460,7 +612,7 @@ export default function App() {
               onClearRegions={() => setRegions([])}
             />
           </section>
-          <Inspector timeline={tl} selected={selected} multicams={state.multicams} sfx={state.sfx} onChange={change} />
+          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} />
           <TimelineView
             timeline={tl}
             sources={sources}
@@ -470,7 +622,15 @@ export default function App() {
             onSelect={setSelected}
             onChange={change}
             onDropMedia={dropOnTimeline}
+            tool={tool}
+            onTool={setTool}
+            snap={snap}
+            onSnap={setSnap}
+            onMenu={setMenu}
+            onCommand={(c) => command(c)}
+            canPaste={canPaste}
           />
+          {menu && <ContextMenu x={menu.x} y={menu.y} entries={menuEntries(menu)} onClose={() => setMenu(null)} />}
         </main>
       )}
       {tab === 'clips' && <ClipsPage media={state.media} aiOn={state.capabilities.ai} onOpen={openClip} notify={notify} />}
@@ -486,7 +646,7 @@ export default function App() {
       )}
 
       {autoOpen && (
-        <AutoEdit modal media={state.media} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
+        <AutoEdit modal media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
       )}
       {helpOpen && (
         <div className="modal" onClick={() => setHelpOpen(false)}>
@@ -494,9 +654,13 @@ export default function App() {
             <h3>Shortcuts</h3>
             <dl>
               {([
-                ['A', 'Auto edit everything'], ['/', 'Type a prompt'], ['M', 'Talk a prompt'], ['Space', 'Play / pause'],
-                ['S', 'Split at the playhead'], ['Del', 'Delete selection'], ['1–9', 'Switch multicam angle'], ['← →', 'Step a frame (Shift: 1s)'],
-                ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'], ['Ctrl+V', 'Paste a video, a link (learns its style), or a copied style'], ['Esc', 'Deselect / close'], ['?', 'This list'],
+                ['Space / K / L', 'Play-pause / pause / play'], ['J', 'Back 2 seconds'], ['← →', 'Step a frame (Shift: 1s)'], ['↑ ↓', 'Jump to the previous / next cut'],
+                ['Drag on empty space', 'Box-select several items'], ['Ctrl+A', 'Select everything'], ['Shift/Ctrl+click', 'Add to the selection'],
+                ['Ctrl+C / Ctrl+V', 'Copy / paste at the playhead'], ['X or Ctrl+X', 'Cut'], ['Ctrl+D', 'Duplicate'],
+                ['S or Ctrl+K', 'Split at the playhead'], ['Del / Shift+Del', 'Delete / delete and close the gap'], ['Q / W', 'Trim the start / end to the playhead'],
+                [', / .', 'Nudge a frame (Shift: 10)'], ['V / B', 'Select tool / blade tool'], ['N', 'Snapping on/off'],
+                ['+ / − / Shift+Z', 'Zoom in / out / fit (Ctrl+scroll zooms too)'], ['Drag a main-cut clip', 'Reorder it'], ['Right-click', 'Edit menu + quick tools'],
+                ['1–9', 'Switch multicam angle'], ['A', 'Auto edit'], ['/  ·  M', 'Type / talk a prompt'], ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'], ['?', 'This list'],
               ] as const).map(([k, v]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{v}</dd></div>)}
             </dl>
             <p className="hint">Drop videos anywhere to import. Right-click a suggestion to edit it before running.</p>
