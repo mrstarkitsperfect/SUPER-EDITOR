@@ -8,7 +8,7 @@ import type { MediaAsset, Preset, Region, ScheduledPost, SocialAccount, Timeline
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, buildCaptionCues, emptyTimeline, resolveSource } from "./engine.ts";
-import { analyze, ffmpegAvailable, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
+import { analyze, resolveFfmpeg, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
 import { createMulticam } from "./multicam.ts";
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
@@ -31,10 +31,12 @@ const upload = multer({
   limits: { fileSize: 8 * 1024 * 1024 * 1024 },
 });
 
-const hasFfmpeg = await ffmpegAvailable();
+const ffmpegSource = await resolveFfmpeg();
+const hasFfmpeg = ffmpegSource !== null;
+if (ffmpegSource === "bundled") console.log("Using the ffmpeg bundled with the editor.");
 if (!hasFfmpeg) {
   console.error("\n  ffmpeg was not found, so uploads, previews and exports won't work yet.");
-  console.error("  Install it (Windows: winget install Gyan.FFmpeg), then close and reopen the terminal.");
+  console.error("  Run `npm run setup` again to get the bundled copy, or install it (Windows: winget install Gyan.FFmpeg) and reopen the terminal.");
   console.error("  Or set FFMPEG_PATH and FFPROBE_PATH in server/.env to the full paths of ffmpeg.exe and ffprobe.exe.\n");
 }
 const sfxLib = hasFfmpeg ? await ensureSfx().catch((e: Error) => { console.error("Sound effects unavailable:", e.message); return []; }) : [];

@@ -2,8 +2,8 @@
 import { spawn } from 'node:child_process'
 
 const procs = [
-  spawn('npm', ['--prefix', 'server', 'run', 'dev'], { stdio: 'inherit', shell: process.platform === 'win32' }),
-  spawn('npm', ['--prefix', 'web', 'run', 'dev'], { stdio: 'inherit', shell: process.platform === 'win32' }),
+  spawn('npm --prefix server run dev', { stdio: 'inherit', shell: true }),
+  spawn('npm --prefix web run dev', { stdio: 'inherit', shell: true }),
 ]
 const stop = () => { procs.forEach((p) => p.kill()); process.exit() }
 process.on('SIGINT', stop)

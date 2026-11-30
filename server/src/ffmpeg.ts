@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
 import type { Analysis, Range } from "../../shared/types.ts";
 
 export interface RunResult {
@@ -7,13 +9,33 @@ export interface RunResult {
   stderr: string;
 }
 
-/** ffmpeg / ffprobe executables. Override in server/.env when they are not on PATH (common right after a Windows install). */
-export const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
-export const FFPROBE = process.env.FFPROBE_PATH || "ffprobe";
+/**
+ * ffmpeg / ffprobe executables. Order: FFMPEG_PATH / FFPROBE_PATH from server/.env,
+ * then the system install on PATH, then the copies bundled through npm
+ * (ffmpeg-static / ffprobe-static), so a fresh Windows machine works without installing ffmpeg.
+ */
+let FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
+let FFPROBE = process.env.FFPROBE_PATH || "ffprobe";
 
-/** True when ffmpeg can be started. */
-export async function ffmpegAvailable(): Promise<boolean> {
-  try { return (await run("ffmpeg", ["-version"])).code === 0; } catch { return false; }
+const works = async (cmd: string) => {
+  try { return (await run(cmd, ["-version"])).code === 0; } catch { return false; }
+};
+
+function bundled(): { ffmpeg?: string; ffprobe?: string } {
+  const req = createRequire(import.meta.url);
+  const out: { ffmpeg?: string; ffprobe?: string } = {};
+  try { out.ffmpeg = req("ffmpeg-static") as string; } catch { /* not installed */ }
+  try { out.ffprobe = (req("ffprobe-static") as { path: string }).path; } catch { /* not installed */ }
+  return out;
+}
+
+/** Picks working ffmpeg/ffprobe binaries. Returns where they came from, or null when none work. */
+export async function resolveFfmpeg(): Promise<string | null> {
+  if (await works(FFMPEG) && await works(FFPROBE)) return process.env.FFMPEG_PATH ? "FFMPEG_PATH" : "system";
+  const b = bundled();
+  if (!(await works(FFMPEG)) && b.ffmpeg && fs.existsSync(b.ffmpeg)) FFMPEG = b.ffmpeg;
+  if (!(await works(FFPROBE)) && b.ffprobe && fs.existsSync(b.ffprobe)) FFPROBE = b.ffprobe;
+  return (await works(FFMPEG)) && (await works(FFPROBE)) ? "bundled" : null;
 }
 
 export function run(cmd: string, args: string[], onStderr?: (line: string) => void): Promise<RunResult> {
