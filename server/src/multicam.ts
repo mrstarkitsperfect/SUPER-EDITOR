@@ -1,89 +1,56 @@
-// Multicam: sync angles by audio cross-correlation.
-import type { ColorFix, MediaAsset, MulticamGroup } from "../../shared/types.ts";
-import { envelope, frameColor } from "./ffmpeg.ts";
+// Multicam groups: sync (see sync.ts), labels, main audio, color match.
+import type { ColorFix, MediaAsset, MulticamGroup, SyncMethod } from "../../shared/types.ts";
+import { frameColor } from "./ffmpeg.ts";
+import { syncAngles } from "./sync.ts";
 import { assetPath, id } from "./store.ts";
-
-const RATE = 100; // envelope samples per second
-const WINDOW = 240; // seconds of audio used for sync
-const MAX_LAG = 90; // seconds
-
-function onsets(env: number[]): Float32Array {
-  // positive first difference highlights claps, plosives, word onsets
-  const out = new Float32Array(env.length);
-  for (let i = 1; i < env.length; i++) out[i] = Math.max(0, env[i] - env[i - 1]);
-  let mean = 0;
-  for (const v of out) mean += v;
-  mean /= out.length || 1;
-  let sd = 0;
-  for (const v of out) sd += (v - mean) ** 2;
-  sd = Math.sqrt(sd / (out.length || 1)) || 1;
-  for (let i = 0; i < out.length; i++) out[i] = (out[i] - mean) / sd;
-  return out;
-}
-
-/** Returns lag (seconds) such that angle time t matches master time t + lag, and a 0..1 confidence. */
-export function bestLag(master: Float32Array, other: Float32Array): { lag: number; confidence: number } {
-  const maxLag = Math.min(MAX_LAG * RATE, Math.max(master.length, other.length));
-  let best = 0, bestScore = -Infinity, second = -Infinity;
-  const scores: number[] = [];
-  for (let lag = -maxLag; lag <= maxLag; lag++) {
-    let s = 0, n = 0;
-    const i0 = Math.max(0, -lag), i1 = Math.min(other.length, master.length - lag);
-    for (let i = i0; i < i1; i++) { s += other[i] * master[i + lag]; n++; }
-    const score = n > RATE * 5 ? s / n : -Infinity;
-    scores.push(score);
-    if (score > bestScore) { second = bestScore; bestScore = score; best = lag; }
-  }
-  // confidence: how far the peak stands above the rest
-  const finite = scores.filter(Number.isFinite);
-  const mean = finite.reduce((a, b) => a + b, 0) / (finite.length || 1);
-  const sd = Math.sqrt(finite.reduce((a, b) => a + (b - mean) ** 2, 0) / (finite.length || 1)) || 1;
-  const z = (bestScore - mean) / sd;
-  void second;
-  return { lag: best / RATE, confidence: Math.max(0, Math.min(1, (z - 3) / 7)) };
-}
 
 const isVideo = (a?: MediaAsset) => !!a && a.hasVideo !== false;
 
-export async function createMulticam(name: string, input: MediaAsset[], onProgress?: (p: number, m: string) => void): Promise<MulticamGroup> {
+export async function createMulticam(
+  name: string, input: MediaAsset[], onProgress?: (p: number, m: string) => void,
+  opts: { method?: SyncMethod; thorough?: boolean } = {},
+): Promise<MulticamGroup> {
   if (input.length < 2) throw new Error("Pick at least two angles");
   // cameras first (the first camera sets the group length), then audio-only recorder / mic tracks
   const assets = [...input.filter(isVideo), ...input.filter((a) => !isVideo(a))];
   if (!isVideo(assets[0])) throw new Error("Pick at least one video angle");
-  const envs: Float32Array[] = [];
-  for (const [i, a] of assets.entries()) {
-    onProgress?.(0.05 + (0.55 * i) / assets.length, `Reading audio from ${a.name}`);
-    envs.push(a.hasAudio ? onsets(await envelope(assetPath(a), RATE, WINDOW)) : new Float32Array());
-  }
-  onProgress?.(0.65, "Lining up angles");
-  const offsets = [0];
-  const confidence = [1];
-  for (let i = 1; i < assets.length; i++) {
-    if (!envs[0].length || !envs[i].length) { offsets.push(0); confidence.push(0); continue; }
-    const { lag, confidence: c } = bestLag(envs[0], envs[i]);
-    // angle sample i matches master sample i + lag -> angle starts at master time `lag`
-    offsets.push(lag);
-    confidence.push(Math.round(c * 100) / 100);
-  }
-  // shift so the earliest angle starts at 0
-  const minOff = Math.min(...offsets);
+  const method = opts.method ?? "audio";
+  const s = await syncAngles(assets, method, { thorough: opts.thorough, onProgress: (p, m) => onProgress?.(p * 0.8, m) });
   let cam = 0, mic = 0;
-  const angles = assets.map((a, i) => ({
-    assetId: a.id,
-    label: isVideo(a) ? `Cam ${++cam}` : `Audio ${++mic}`,
-    offset: Math.round((offsets[i] - minOff) * 1000) / 1000,
-  }));
-  // group runs while the master angle has footage
-  const duration = angles[0].offset + assets[0].duration;
+  const angles = assets.map((a, i) => ({ assetId: a.id, label: isVideo(a) ? `Cam ${++cam}` : `Audio ${++mic}`, offset: s.offsets[i] }));
   const firstAudioOnly = assets.findIndex((a) => !isVideo(a) && a.hasAudio);
   const g: MulticamGroup = {
-    id: id("mc"), name, angles, duration, syncConfidence: confidence,
+    id: id("mc"), name, angles, duration: groupDuration(angles, assets), syncConfidence: s.confidence, syncMethod: method, syncNotes: s.notes,
     // a separate recorder track is almost always the good audio
     ...(firstAudioOnly >= 0 ? { mainAudio: firstAudioOnly } : {}),
   };
   onProgress?.(0.8, "Matching camera colors");
   await colorMatch(g, assets).catch((e: Error) => console.warn("color match:", e.message));
   return g;
+}
+
+/** The group runs while the main camera has footage. */
+function groupDuration(angles: { offset: number }[], assets: (MediaAsset | undefined)[]) {
+  return Math.round((angles[0].offset + (assets[0]?.duration ?? 0)) * 1000) / 1000;
+}
+
+/** Sync an existing group again (keeps labels, colors and audio choices). */
+export async function resyncMulticam(g: MulticamGroup, media: MediaAsset[], method: SyncMethod, thorough = false, onProgress?: (p: number, m: string) => void) {
+  const assets = g.angles.map((a) => media.find((m) => m.id === a.assetId));
+  if (assets.some((a) => !a)) throw new Error("An angle's file is missing from the media bin");
+  const s = await syncAngles(assets as MediaAsset[], method, { thorough, onProgress });
+  g.angles.forEach((a, i) => { a.offset = s.offsets[i]; });
+  g.syncConfidence = s.confidence;
+  g.syncMethod = method;
+  g.syncNotes = s.notes;
+  g.duration = groupDuration(g.angles, assets);
+}
+
+/** After a manual offset change: earliest angle back to 0, duration follows the main camera. */
+export function normalizeOffsets(g: MulticamGroup, media: MediaAsset[]) {
+  const min = Math.min(...g.angles.map((a) => a.offset));
+  g.angles.forEach((a) => { a.offset = Math.round((a.offset - min) * 10000) / 10000; });
+  g.duration = groupDuration(g.angles, g.angles.map((a) => media.find((m) => m.id === a.assetId)));
 }
 
 /**

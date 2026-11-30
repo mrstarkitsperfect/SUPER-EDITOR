@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClipItem, ClipSuggestion, EditResult, MulticamGroup, Region, Timeline } from '../../shared/types'
+import type { ClipItem, ClipSuggestion, EditResult, MulticamGroup, Region, SyncMethod, Timeline } from '../../shared/types'
 import { api, isMediaFile, isVideoLink, waitJob, type AppState } from './api'
 import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
 import { Activity, type Upload } from './components/Activity'
@@ -10,6 +10,8 @@ import { MediaBin } from './components/MediaBin'
 import { MulticamStrip } from './components/MulticamStrip'
 import { Preview } from './components/Preview'
 import { PromptBox } from './components/PromptBox'
+import { FileBrowser, StoragePanel } from './components/Storage'
+import { Icon } from './components/Icon'
 import { TimelineView, type Tool } from './components/TimelineView'
 import { ContextMenu, type MenuEntry } from './components/ContextMenu'
 import { allIds, closeGaps, copyItems, duplicateItems, editPoints, FRAME, nudge, pasteItems, removePauses, rippleDelete, splitSelected, trimToPlayhead, type Clipboard } from './edit'
@@ -49,6 +51,9 @@ export default function App() {
   const [incomingRef, setIncomingRef] = useState<{ url?: string; file?: File; n: number } | null>(null)
   const [autoOpen, setAutoOpen] = useState<{ presetId?: string } | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [storageOpen, setStorageOpen] = useState(false)
+  const [relinkId, setRelinkId] = useState<string | null>(null)
   const [approved, setApproved] = useState<string | null>(null)
   const readyPosts = useRef<Set<string> | null>(null)
 
@@ -328,13 +333,7 @@ export default function App() {
         const res = await api.upload([file], (f) => set({ pct: Math.round(f * 100), stage: f >= 1 ? 'Reading video' : 'Uploading' }))
         set({ stage: 'Done', pct: 100 })
         await refresh()
-        for (const { asset, jobId } of res) {
-          setProgress((p) => ({ ...p, [asset.id]: 'analyzing' }))
-          waitJob(jobId, (_p, m) => setProgress((p) => ({ ...p, [asset.id]: m.toLowerCase() })))
-            .then(() => refresh())
-            .catch((e) => notify(`${asset.name}: ${(e as Error).message}`, 'error'))
-            .finally(() => setProgress((p) => { const n = { ...p }; delete n[asset.id]; return n }))
-        }
+        trackAnalysis(res)
       } catch (e) {
         set({ stage: 'Failed', error: (e as Error).message })
         notify((e as Error).message.startsWith(file.name) ? (e as Error).message : `${file.name}: ${(e as Error).message}`, 'error')
@@ -369,7 +368,10 @@ export default function App() {
   const updateMulticam = async (id: string, patch: Partial<MulticamGroup>) => {
     // show it right away, then save
     setState((st) => st && { ...st, multicams: st.multicams.map((g) => (g.id === id ? { ...g, ...patch } : g)) })
-    try { await api.updateMulticam(id, patch) } catch (e) { notify((e as Error).message, 'error'); void refresh() }
+    try {
+      const g = await api.updateMulticam(id, patch)
+      setState((st) => st && { ...st, multicams: st.multicams.map((x) => (x.id === id ? g : x)) })
+    } catch (e) { notify((e as Error).message, 'error'); void refresh() }
   }
   const matchColors = async (id: string, ref: number) => {
     try {
@@ -458,13 +460,49 @@ export default function App() {
     return () => window.removeEventListener('paste', on)
   }, [])
 
-  const createMulticam = async (ids: string[]) => {
-    notify('Syncing angles by audio…')
+  /** Show analysis progress on new bin items until their jobs finish. */
+  const trackAnalysis = (res: { asset: { id: string; name: string }; jobId: string }[]) => {
+    for (const { asset, jobId } of res) {
+      if (!jobId) continue
+      setProgress((p) => ({ ...p, [asset.id]: 'analyzing' }))
+      waitJob(jobId, (_p, m) => setProgress((p) => ({ ...p, [asset.id]: m.toLowerCase() })))
+        .then(() => refresh())
+        .catch((e) => notify(`${asset.name}: ${(e as Error).message}`, 'error'))
+        .finally(() => setProgress((p) => { const n = { ...p }; delete n[asset.id]; return n }))
+    }
+  }
+  const linkFiles = async (paths: string[]) => {
+    setLinkOpen(false)
+    notify(`Linking ${paths.length} file${paths.length > 1 ? 's' : ''}…`)
     try {
-      const { jobId } = await api.createMulticam(ids)
+      const res = await api.linkMedia(paths)
+      await refresh()
+      trackAnalysis(res)
+      notify(`Linked ${res.length} file${res.length > 1 ? 's' : ''} in place. Nothing was copied.`, 'ok')
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+  const analyzeAll = async () => {
+    notify('Re-analyzing all media…')
+    try { const { jobId } = await api.analyzeAll(); await waitJob(jobId); await refresh(); notify('Analysis updated for every file', 'ok') } catch (e) { notify((e as Error).message, 'error') }
+  }
+
+  const createMulticam = async (ids: string[], opts: { method: SyncMethod; thorough: boolean }) => {
+    notify('Syncing angles…')
+    try {
+      const { jobId } = await api.createMulticam(ids, opts)
+      const g = await waitJob<MulticamGroup>(jobId).catch((e: Error) => { throw e })
+      await refresh()
+      const warn = g?.syncNotes?.filter((n) => !n.startsWith('All angles')) ?? []
+      notify(warn.length ? `Multicam ready. ${warn.join(' ')}` : 'Multicam ready. Add it to the timeline, then press 1–9 while playing to cut between angles.', warn.length ? 'info' : 'ok')
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+  const resyncMulticam = async (id: string, method: SyncMethod, thorough: boolean) => {
+    notify('Re-syncing angles…')
+    try {
+      const { jobId } = await api.resyncMulticam(id, method, thorough)
       await waitJob(jobId)
       await refresh()
-      notify('Multicam ready. Add it to the timeline, then press 1–9 while playing to cut between angles.', 'ok')
+      notify('Angles re-synced', 'ok')
     } catch (e) { notify((e as Error).message, 'error') }
   }
 
@@ -522,6 +560,7 @@ export default function App() {
           <button className={`ghost activity-btn ${running + active.length ? 'busy' : ''}`} onClick={() => setActivityOpen((o) => !o)} title="Imports, analysis and exports">
             {running + active.length ? <span className="spinner" /> : null}Activity{running + active.length ? ` (${running + active.length})` : ''}
           </button>
+          <button className="ghost icon-only" onClick={() => setStorageOpen(true)} title="Storage: free up disk space"><Icon name="storage" /></button>
           <button className="ghost" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">?</button>
           <button className="ghost" onClick={() => setAutoOpen({})} disabled={!state.media.length} title="Build the whole edit in one click (A)">⚡ Auto edit</button>
           <button className="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)">↶</button>
@@ -559,6 +598,10 @@ export default function App() {
               setProgress((p) => { const n = { ...p }; delete n[id]; return n })
             }}
             onCreateMulticam={createMulticam}
+            onLink={() => setLinkOpen(true)}
+            linkFirst={state.storage?.linkByDefault ?? true}
+            onAnalyzeAll={() => void analyzeAll()}
+            onRelink={(id) => setRelinkId(id)}
             onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
             tab={binTab}
             onTab={setBinTab}
@@ -612,7 +655,7 @@ export default function App() {
               onClearRegions={() => setRegions([])}
             />
           </section>
-          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} />
+          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} onResync={(id, m, t) => void resyncMulticam(id, m, t)} />
           <TimelineView
             timeline={tl}
             sources={sources}
@@ -667,6 +710,13 @@ export default function App() {
           </div>
         </div>
       )}
+      {linkOpen && <FileBrowser mode="files" title="Link footage from your drives" onClose={() => setLinkOpen(false)} onPick={(p) => void linkFiles(p)} />}
+      {relinkId && <FileBrowser mode="files" title={`Find the original of ${state.media.find((m) => m.id === relinkId)?.name ?? 'this clip'}`} onClose={() => setRelinkId(null)} onPick={(paths) => {
+        const id = relinkId
+        setRelinkId(null)
+        void api.relink(id, paths[0]).then(() => { notify('Relinked to the full-quality original', 'ok'); void refresh() }).catch((e: Error) => notify(e.message, 'error'))
+      }} />}
+      {storageOpen && <StoragePanel onClose={() => setStorageOpen(false)} onChanged={() => void refresh()} notify={notify} />}
       <Activity uploads={uploads} open={activityOpen} onClose={() => setActivityOpen(false)} onDismissUpload={(id) => setUploads((l) => l.filter((u) => u.id !== id))} onRunning={setRunning} />
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`} title="Click to dismiss" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>{t.msg}</div>)}</div>
     </div>

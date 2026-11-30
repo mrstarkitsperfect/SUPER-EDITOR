@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import type { MediaAsset, MulticamGroup } from '../../../shared/types'
+import type { MediaAsset, MulticamGroup, SyncMethod } from '../../../shared/types'
 import type { SfxInfo } from '../api'
 import { fmt } from '../timeline'
 
@@ -14,12 +14,23 @@ interface Props {
   onAppend: (src: { assetId?: string; multicamId?: string }) => void
   onDelete: (id: string) => void
   onTranscribe: (id: string) => void
-  onCreateMulticam: (ids: string[]) => void
+  onCreateMulticam: (ids: string[], opts: { method: SyncMethod; thorough: boolean }) => void
+  onLink: () => void
+  linkFirst: boolean
+  onAnalyzeAll: () => void
+  onRelink: (id: string) => void
   onDeleteMulticam: (id: string) => void
   tab: BinTab
   onTab: (t: BinTab) => void
   stylePanel: ReactNode
 }
+
+export const SYNC_METHODS: { id: SyncMethod; label: string; hint: string }[] = [
+  { id: 'audio', label: 'Match the sound', hint: 'Best for most shoots. Every angle needs some audio, even a scratch mic.' },
+  { id: 'clap', label: 'Clap or slate', hint: 'Someone clapped on camera in the first 3 minutes.' },
+  { id: 'timecode', label: 'Timecode / camera clocks', hint: 'Cameras share timecode or have synced clocks. Sound fine-tunes it.' },
+  { id: 'start', label: 'Started together', hint: 'All angles were started at the same moment. Nudge by hand after.' },
+]
 
 export type BinTab = 'media' | 'styles' | 'sfx'
 
@@ -27,6 +38,8 @@ const drag = (data: object) => (e: React.DragEvent) => e.dataTransfer.setData('a
 
 export function MediaBin(p: Props) {
   const [picked, setPicked] = useState<string[]>([])
+  const [method, setMethod] = useState<SyncMethod>('audio')
+  const [thorough, setThorough] = useState(false)
   const tab = p.tab
   const setTab = p.onTab
   const toggle = (id: string) => setPicked((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
@@ -44,11 +57,18 @@ export function MediaBin(p: Props) {
       </div>
       {tab === 'media' ? (
         <>
-          <label className="upload">
+          {p.linkFirst && (
+            <button className="upload link-first" onClick={p.onLink} title="Use files where they are on your drives. Nothing is copied.">
+              <strong>Link from disk</strong>
+              <span>Pick videos and audio on your drives. Nothing is copied, so no space is used.</span>
+            </button>
+          )}
+          <label className={'upload' + (p.linkFirst ? ' secondary' : '')}>
             <input type="file" accept="video/*,audio/*,.mov,.mkv,.mts,.m2ts,.avi,.wmv,.wav,.mp3,.m4a,.flac" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
-            <strong>Import footage or audio</strong>
-            <span>Drop videos, music or recorder tracks here, or click</span>
+            <strong>{p.linkFirst ? 'Or copy into the project' : 'Import footage or audio'}</strong>
+            <span>Drop files here or click. Copies use space on the project drive.</span>
           </label>
+          {!p.linkFirst && <button className="small ghost block" onClick={p.onLink}>Link from disk (no copy)</button>}
           {p.uploading && (
             <div className="uploading">
               <div className="uploading-row"><span className="uploading-name">{p.uploading.label}</span><span>{p.uploading.stage === 'Uploading' ? `${p.uploading.pct}%` : p.uploading.stage + '…'}</span></div>
@@ -56,16 +76,28 @@ export function MediaBin(p: Props) {
             </div>
           )}
           {picked.length >= 2 && (
-            <button className="primary block" onClick={() => { p.onCreateMulticam(picked); setPicked([]) }}>
-              Make multicam from {picked.length} angles
-            </button>
+            <div className="mc-create">
+              <label className="field">
+                <span>Sync by</span>
+                <select value={method} onChange={(e) => setMethod(e.target.value as SyncMethod)}>
+                  {SYNC_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                </select>
+              </label>
+              <p className="hint">{SYNC_METHODS.find((m) => m.id === method)?.hint}</p>
+              {method === 'audio' && (
+                <label className="check"><input type="checkbox" checked={thorough} onChange={(e) => setThorough(e.target.checked)} /> Thorough (listens to up to 2 hours; slower)</label>
+              )}
+              <button className="primary block" onClick={() => { p.onCreateMulticam(picked, { method, thorough }); setPicked([]) }}>
+                Make multicam from {picked.length} angles
+              </button>
+            </div>
           )}
           {p.multicams.map((g) => (
             <div key={g.id} className="asset multicam" draggable onDragStart={drag({ multicamId: g.id })}>
               <div className="mc-grid">{g.angles.slice(0, 4).map((a) => <img key={a.assetId} src={p.media.find((m) => m.id === a.assetId)?.thumb} alt="" />)}</div>
               <div className="asset-meta">
                 <strong>{g.name}</strong>
-                <span>{g.angles.length} angles · {fmt(g.duration, false)} · sync {Math.round(Math.min(...g.syncConfidence.slice(1)) * 100)}%</span>
+                <span>{g.angles.length} angles · {fmt(g.duration, false)} · sync {Math.round(Math.min(...g.syncConfidence) * 100)}%</span>
                 <div className="row">
                   <button className="small" onClick={() => p.onAppend({ multicamId: g.id })}>Add to timeline</button>
                   <button className="small ghost" onClick={() => p.onDeleteMulticam(g.id)}>Remove</button>
@@ -87,14 +119,18 @@ export function MediaBin(p: Props) {
                   {p.progress[m.id] ? ` · ${p.progress[m.id]}` : m.analysis ? ` · ${m.analysis.silences.length} pauses` : ''}
                   {m.transcript ? ' · transcript' : ''}
                 </span>
+                {m.srcPath && <span className="tag" title={m.srcPath}>Linked from disk</span>}
+                {m.shrunk && <span className="tag warn" title="This is a lighter 720p copy. Relink the original for full-quality exports.">Light copy</span>}
                 <div className="row">
                   <button className="small" onClick={() => p.onAppend({ assetId: m.id })} title={m.hasVideo === false ? 'Put it on an audio track (music bed, lowered under speech)' : 'Add to the end of the timeline'}>{m.hasVideo === false ? 'Add as music' : 'Add'}</button>
                   {p.transcriptionOn && !m.transcript && m.hasAudio && <button className="small ghost" onClick={() => p.onTranscribe(m.id)}>Transcribe</button>}
-                  <button className="small ghost" onClick={() => p.onDelete(m.id)}>✕</button>
+                  {(m.shrunk || m.srcPath) && <button className="small ghost" onClick={() => p.onRelink(m.id)} title="Point this clip at the full-quality file on your drive">Relink</button>}
+                  <button className="small ghost" onClick={() => p.onDelete(m.id)} title={m.srcPath ? 'Remove from the project (your file is not deleted)' : 'Remove and delete the copy'}>✕</button>
                 </div>
               </div>
             </div>
           ))}
+          {p.media.length > 0 && <button className="small ghost block" onClick={p.onAnalyzeAll} title="Run the improved pause, loudness and cut detection on everything in the bin">Re-analyze all media</button>}
           {!p.media.length && <p className="hint">Tip: select two or more clips of the same moment to build a multicam. Angles sync automatically by audio. Include a separate recorder or mic track and it becomes the sound for the whole edit.</p>}
         </>
       ) : tab === 'styles' ? (

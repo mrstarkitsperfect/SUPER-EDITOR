@@ -166,6 +166,36 @@ export async function pcm(file: string, rate: number, maxSeconds?: number): Prom
   return new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
 }
 
+/** Mono PCM at `rate` Hz for [start, start + dur) seconds (fast seek). */
+export async function pcmRange(file: string, rate: number, start: number, dur: number, filter?: string): Promise<Float32Array> {
+  const args = ["-v", "error", "-ss", String(Math.max(0, start)), "-i", file, "-vn", "-t", String(dur), "-ac", "1", "-ar", String(rate)];
+  if (filter) args.push("-af", filter);
+  args.push("-f", "f32le", "pipe:1");
+  const r = await run("ffmpeg", args);
+  const buf = Buffer.from(r.stdout);
+  return new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
+}
+
+/** Recording start from the file's timecode (or creation time), in seconds since midnight / epoch. */
+export async function startStamp(file: string): Promise<{ timecode?: number; created?: number }> {
+  const r = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]);
+  if (r.code !== 0) return {};
+  const j = JSON.parse(r.stdout.toString());
+  const tags: Record<string, string>[] = [j.format?.tags ?? {}, ...(j.streams ?? []).map((s: any) => s.tags ?? {})];
+  const v = (j.streams ?? []).find((s: any) => s.codec_type === "video");
+  const [n, d] = String(v?.avg_frame_rate || v?.r_frame_rate || "30/1").split("/").map(Number);
+  const fps = d ? n / d : 30;
+  const out: { timecode?: number; created?: number } = {};
+  for (const t of tags) {
+    const tc = t.timecode ?? t.TIMECODE;
+    const m = typeof tc === "string" && tc.match(/^(\d+):(\d+):(\d+)[:;.](\d+)$/);
+    if (m && out.timecode == null) out.timecode = +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4] / Math.round(fps || 30);
+    const c = t.creation_time ?? t.date;
+    if (c && out.created == null && !Number.isNaN(Date.parse(c))) out.created = Date.parse(c) / 1000;
+  }
+  return out;
+}
+
 /** RMS envelope with `perSecond` samples per second. */
 export async function envelope(file: string, perSecond = 10, maxSeconds?: number): Promise<number[]> {
   const rate = 8000;
@@ -178,6 +208,67 @@ export async function envelope(file: string, perSecond = 10, maxSeconds?: number
     env.push(Math.sqrt(s / hop));
   }
   return env;
+}
+
+/**
+ * Mean-square energy per `hop` samples of mono audio at `rate` Hz, streamed so an hour-long file
+ * never sits in memory. `filter` is an optional ffmpeg audio filter run first.
+ */
+export function energyFrames(file: string, rate: number, hop: number, filter?: string): Promise<Float32Array> {
+  return new Promise((resolve, reject) => {
+    const args = ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", String(rate)];
+    if (filter) args.push("-af", filter);
+    args.push("-f", "f32le", "pipe:1");
+    const p = spawn(FFMPEG, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const frames: number[] = [];
+    let acc = 0, n = 0;
+    let carry = Buffer.alloc(0);
+    p.stdout.on("data", (d: Buffer) => {
+      const buf = carry.length ? Buffer.concat([carry, d]) : d;
+      const whole = buf.length - (buf.length % 4);
+      for (let i = 0; i < whole; i += 4) {
+        const v = buf.readFloatLE(i);
+        acc += v * v;
+        if (++n === hop) { frames.push(acc / hop); acc = 0; n = 0; }
+      }
+      carry = Buffer.from(buf.subarray(whole));
+    });
+    p.stderr.on("data", () => {});
+    p.on("error", reject);
+    p.on("close", () => resolve(Float32Array.from(frames)));
+  });
+}
+
+const pct = (sorted: Float32Array | number[], q: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))] : 0;
+
+/**
+ * Pauses, measured against this recording's own noise floor rather than a fixed level, so a noisy room
+ * still shows its pauses and a quiet mic doesn't turn soft speech into "silence".
+ * `db` is per-frame level in dBFS, `fps` frames per second.
+ */
+export function adaptiveSilences(db: Float32Array, fps: number, minDur = 0.35): { silences: Range[]; threshold: number; floor: number; speech: number } {
+  const sorted = Float32Array.from(db).sort();
+  const floor = pct(sorted, 0.1);
+  // typical speech level: median of what's clearly above the floor
+  const above = sorted.filter((v) => v > floor + 10);
+  const speech = above.length > sorted.length * 0.05 ? pct(above, 0.5) : pct(sorted, 0.7);
+  let threshold = Math.min(floor + 9, speech - 12);
+  threshold = Math.max(floor + 4, Math.max(-70, Math.min(-22, threshold)));
+  const out: Range[] = [];
+  // hangover: a quiet stretch must stay quiet (brief clicks under 60 ms don't end it)
+  const hang = Math.round(0.06 * fps);
+  let start = -1, loud = 0;
+  for (let i = 0; i <= db.length; i++) {
+    const quiet = i < db.length && db[i] < threshold;
+    if (quiet) { if (start < 0) start = i; loud = 0; continue; }
+    if (start >= 0 && i < db.length && ++loud <= hang) continue;
+    if (start >= 0) {
+      const end = i < db.length ? i - (loud - 1) : i - loud;
+      if ((end - start) / fps >= minDur) out.push({ start: Math.round((start / fps) * 1000) / 1000, end: Math.round((end / fps) * 1000) / 1000 });
+      start = -1; loud = 0;
+    }
+  }
+  return { silences: out, threshold, floor, speech };
 }
 
 export async function colorStats(file: string, duration: number): Promise<{ brightness: number; saturation: number; warmth: number }> {
@@ -208,14 +299,19 @@ export async function analyze(file: string, duration: number, hasAudio: boolean,
   let loud: number | null = null;
   let env: number[] = [];
   if (hasAudio) {
-    onProgress?.(0.6, "Finding pauses");
-    silences = await detectSilences(file);
-    onProgress?.(0.75, "Measuring loudness");
+    onProgress?.(0.6, "Listening for pauses");
+    // one pass over the voice band: 20 ms frames give both the pauses and the energy curve
+    const FPS = 50;
+    const frames = await energyFrames(file, 16000, 16000 / FPS, "highpass=f=90,lowpass=f=5000");
+    const db = frames.map((e) => 10 * Math.log10(e + 1e-12));
+    silences = adaptiveSilences(db, FPS).silences;
+    onProgress?.(0.8, "Measuring loudness");
     loud = await loudness(file);
-    onProgress?.(0.85, "Reading audio energy");
-    const raw = await envelope(file, 10);
-    const max = Math.max(1e-6, ...raw);
-    env = raw.map((v) => Math.round((v / max) * 1000) / 1000);
+    // 10 per second RMS, scaled to the loud end of normal speech (one bang doesn't flatten the rest)
+    const raw: number[] = [];
+    for (let i = 0; i + 5 <= frames.length; i += 5) raw.push(Math.sqrt((frames[i] + frames[i + 1] + frames[i + 2] + frames[i + 3] + frames[i + 4]) / 5));
+    const top = Math.max(1e-6, pct([...raw].sort((a, b) => a - b), 0.99));
+    env = raw.map((v) => Math.round(Math.min(1, v / top) * 1000) / 1000);
   }
   return { duration, scenes, silences, loudness: loud, envelope: env, ...color };
 }

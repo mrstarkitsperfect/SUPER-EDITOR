@@ -4,12 +4,12 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, MediaAsset, Transcript, PlanParams, Preset, Region, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
+import type { Aspect, MediaAsset, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveSource } from "./engine.ts";
 import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
-import { colorMatch, createMulticam } from "./multicam.ts";
+import { colorMatch, createMulticam, normalizeOffsets, resyncMulticam } from "./multicam.ts";
 import { confirmBoundsWithAI, proposeBounds, type PodcastBounds } from "./podcast.ts";
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
@@ -20,11 +20,28 @@ import { learnStyle } from "./style.ts";
 import { seedBuiltins } from "./builtins.ts";
 import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
+import { MEDIA_EXT, clearCache, deleteExport, listDir, moveOriginals, relink, shrinkAsset, storageReport } from "./storage.ts";
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: "200mb" }));
+// linked media plays straight from where it sits on disk
+app.get("/files/ext/:id", (req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a?.srcPath || !fs.existsSync(a.srcPath)) { res.status(404).send(a ? `${a.name} isn't at ${a.srcPath} any more. Reconnect the drive or relink it.` : "Not found"); return; }
+  res.sendFile(a.srcPath, { acceptRanges: true, maxAge: "1h", dotfiles: "allow" });
+});
 app.use("/files", express.static(DATA_DIR, { acceptRanges: true, maxAge: "1h" }));
+
+/** File browsing and linking only for the editor on this computer, never another site or device. */
+const localOnly: express.RequestHandler = (req, res, next) => {
+  const ip = req.socket.remoteAddress ?? "";
+  const origin = req.headers.origin;
+  const local = /^(::1|127\.|::ffff:127\.)/.test(ip);
+  const okOrigin = !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  if (local && okOrigin) return next();
+  res.status(403).json({ error: "Browsing files only works from the editor on this computer." });
+};
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -60,7 +77,7 @@ const wrap = (fn: (req: express.Request, res: express.Response) => Promise<unkno
 app.get("/api/state", (_req, res) => {
   res.json({
     media: db.media, presets: db.presets, multicams: db.multicams, timeline: db.timeline,
-    accounts: db.accounts, posts: db.posts, sfx: sfxLib, learnings: learnings(),
+    accounts: db.accounts, posts: db.posts, sfx: sfxLib, learnings: learnings(), storage: db.storage,
     capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
   });
 });
@@ -84,7 +101,7 @@ function analyzeJob(asset: MediaAsset) {
   const job = startJob("analyze", async (update) => {
     asset.analysis = await analyze(assetPath(asset), asset.duration, asset.hasAudio, update, asset.hasVideo !== false);
     save();
-    if (transcriptionEnabled() && asset.hasAudio) {
+    if (transcriptionEnabled() && asset.hasAudio && !asset.transcript) {
       update(0.92, "Transcribing");
       try { asset.transcript = await transcribe(assetPath(asset)); save(); } catch (e) { console.warn("transcribe:", (e as Error).message); }
     }
@@ -116,6 +133,86 @@ app.post("/api/media", upload.array("files", 20), wrap(async (req, res) => {
   res.json(out);
 }));
 
+app.post("/api/media/analyze-all", wrap((_req, res) => {
+  const list = [...db.media];
+  const job = startJob("analyze", async (u) => {
+    for (const [i, a] of list.entries()) {
+      u(i / list.length, `Analyzing ${a.name}`);
+      try { a.analysis = await analyze(assetPath(a), a.duration, a.hasAudio, (p, m) => u((i + p) / list.length, `${a.name}: ${m.toLowerCase()}`), a.hasVideo !== false); save(); }
+      catch (e) { console.warn("analyze", a.name, (e as Error).message); }
+    }
+    return { count: list.length };
+  }, "Re-analyze all media");
+  res.json({ jobId: job.id });
+}));
+
+// ---------- linking files in place (no copy) ----------
+app.get("/api/fs", localOnly, wrap((req, res) => {
+  res.json(listDir(typeof req.query.path === "string" && req.query.path ? req.query.path : undefined));
+}));
+app.post("/api/media/link", localOnly, wrap(async (req, res) => {
+  const paths = ((req.body?.paths ?? []) as string[]).filter((p) => typeof p === "string");
+  if (!paths.length) throw new Error("Pick at least one file");
+  const out: { asset: MediaAsset; jobId: string }[] = [];
+  for (const p of paths) {
+    const file = path.resolve(p);
+    if (!MEDIA_EXT.test(file) || !fs.existsSync(file)) throw new Error(`${path.basename(file)} isn't a video or audio file`);
+    const existing = db.media.find((m) => m.srcPath === file);
+    if (existing) { out.push({ asset: existing, jobId: "" }); continue; }
+    const aid = id("m");
+    const info = await probe(file);
+    const thumbFile = path.join(DIRS.thumbs, `${aid}.jpg`);
+    if (info.hasVideo) await thumbnail(file, thumbFile, Math.min(1, info.duration / 3));
+    else await waveformThumb(file, thumbFile);
+    const asset: MediaAsset = { id: aid, name: path.basename(file), url: `/files/ext/${aid}`, srcPath: file, thumb: urlFor(thumbFile), ...info, createdAt: Date.now() };
+    db.media.push(asset);
+    out.push({ asset, jobId: analyzeJob(asset).id });
+  }
+  save();
+  res.json(out);
+}));
+app.post("/api/media/:id/relink", localOnly, wrap(async (req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a) throw new Error("No such media");
+  await relink(a, String(req.body?.path ?? ""));
+  save();
+  res.json(a);
+}));
+
+// ---------- storage ----------
+app.get("/api/storage", wrap(async (_req, res) => { res.json(await storageReport()); }));
+app.put("/api/storage/settings", wrap((req, res) => {
+  const b = req.body ?? {};
+  if (typeof b.clearCacheAfterExport === "boolean") db.storage.clearCacheAfterExport = b.clearCacheAfterExport;
+  if (typeof b.linkByDefault === "boolean") db.storage.linkByDefault = b.linkByDefault;
+  save();
+  res.json(db.storage);
+}));
+app.post("/api/storage/clear-cache", wrap((_req, res) => { res.json({ freed: clearCache() }); }));
+app.delete("/api/exports/:name", wrap((req, res) => { res.json({ freed: deleteExport(String(req.params.name)) }); }));
+app.post("/api/storage/shrink", wrap((req, res) => {
+  const ids = (req.body?.ids ?? []) as string[];
+  const list = db.media.filter((m) => ids.includes(m.id));
+  const job = startJob("storage", async (u) => {
+    let freed = 0;
+    for (const [i, a] of list.entries()) {
+      try { freed += await shrinkAsset(a, (p, m) => u((i + p) / list.length, m)); save(); }
+      catch (e) { console.warn("shrink", (e as Error).message); }
+    }
+    return { freed };
+  }, "Shrink media");
+  res.json({ jobId: job.id });
+}));
+app.post("/api/storage/move", localOnly, wrap((req, res) => {
+  const { ids, folder } = (req.body ?? {}) as { ids: string[]; folder: string };
+  const job = startJob("storage", async (u) => {
+    const freed = await moveOriginals(ids ?? [], folder, u);
+    save();
+    return { freed };
+  }, "Move media");
+  res.json({ jobId: job.id });
+}));
+
 app.post("/api/media/:id/analyze", wrap((req, res) => {
   const a = db.media.find((m) => m.id === req.params.id);
   if (!a) throw new Error("No such media");
@@ -140,7 +237,8 @@ app.delete("/api/media/:id", wrap((req, res) => {
   const i = db.media.findIndex((m) => m.id === req.params.id);
   if (i < 0) throw new Error("No such media");
   const [a] = db.media.splice(i, 1);
-  fs.rmSync(assetPath(a), { force: true });
+  // linked files are the user's originals: only forget them
+  if (!a.srcPath) fs.rmSync(assetPath(a), { force: true });
   if (db.timeline) for (const t of db.timeline.tracks) t.items = t.items.filter((it) => !(it.type === "clip" && it.assetId === a.id));
   save();
   res.json({ ok: true });
@@ -267,10 +365,10 @@ app.delete("/api/presets/:id", wrap((req, res) => {
 
 // ---------- multicam ----------
 app.post("/api/multicam", wrap((req, res) => {
-  const { name, assetIds } = req.body as { name?: string; assetIds: string[] };
+  const { name, assetIds, method, thorough } = req.body as { name?: string; assetIds: string[]; method?: SyncMethod; thorough?: boolean };
   const assets = assetIds.map((aid) => db.media.find((m) => m.id === aid)).filter(Boolean) as MediaAsset[];
   const job = startJob("multicam", async (u) => {
-    const g = await createMulticam(name || `Multicam ${db.multicams.length + 1}`, assets, u);
+    const g = await createMulticam(name || `Multicam ${db.multicams.length + 1}`, assets, u, { method, thorough });
     db.multicams.push(g);
     save();
     return g;
@@ -281,9 +379,22 @@ app.post("/api/multicam", wrap((req, res) => {
 app.put("/api/multicam/:id", wrap((req, res) => {
   const g = db.multicams.find((x) => x.id === req.params.id);
   if (!g) throw new Error("No such multicam");
+  const offsetsChanged = Array.isArray(req.body?.angles) && req.body.angles.some((a: { offset: number }, i: number) => a.offset !== g.angles[i]?.offset);
   Object.assign(g, req.body);
+  if (offsetsChanged) normalizeOffsets(g, db.media);
   save();
   res.json(g);
+}));
+app.post("/api/multicam/:id/resync", wrap((req, res) => {
+  const g = db.multicams.find((x) => x.id === req.params.id);
+  if (!g) throw new Error("No such multicam");
+  const { method = "audio", thorough = false } = (req.body ?? {}) as { method?: SyncMethod; thorough?: boolean };
+  const job = startJob("multicam", async (u) => {
+    await resyncMulticam(g, db.media, method, thorough, u);
+    save();
+    return g;
+  }, `Re-sync ${g.name}`);
+  res.json({ jobId: job.id });
 }));
 app.post("/api/multicam/:id/color-match", wrap((req, res) => {
   const g = db.multicams.find((x) => x.id === req.params.id);
@@ -478,6 +589,7 @@ app.post("/api/export", wrap((req, res) => {
   const tl = timeline ?? db.timeline!;
   const job = startJob("export", async (u) => {
     const file = await renderTimeline(tl, ctx(), { height, range }, u);
+    if (db.storage.clearCacheAfterExport) { try { clearCache(); } catch (e) { console.warn("clear cache:", (e as Error).message); } }
     return { url: urlFor(file), name: path.basename(file) };
   });
   job.label = "Export";

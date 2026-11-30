@@ -37,6 +37,10 @@ export interface MediaAsset {
   hasAudio: boolean;
   /** false for audio-only files (a recorder or mic track). Missing means true. */
   hasVideo?: boolean;
+  /** Linked file: the original stays where it is on disk and nothing is copied. */
+  srcPath?: string;
+  /** Set when the copy in the project was shrunk to a lightweight version to save space. */
+  shrunk?: { fromBytes: number; toBytes: number; at: number };
   analysis?: Analysis;
   transcript?: Transcript;
   createdAt: number;
@@ -130,6 +134,9 @@ export interface ColorFix {
   brightness: number;
 }
 
+/** How angles get lined up: matching sound, a clap/slate, embedded timecode, or all starting together. */
+export type SyncMethod = "audio" | "clap" | "timecode" | "start";
+
 export interface MulticamGroup {
   id: string;
   name: string;
@@ -137,6 +144,9 @@ export interface MulticamGroup {
   duration: number;
   /** How confident the audio sync was for each angle (0..1). */
   syncConfidence: number[];
+  syncMethod?: SyncMethod;
+  /** Plain-language warnings from the last sync (weak match, clock drift). */
+  syncNotes?: string[];
   /** Angle that supplies the sound for the whole edit. Missing or null: sound follows the camera. */
   mainAudio?: number | null;
   /** The wide / two-shot camera, used when people talk over each other or a shot runs long. */
@@ -335,3 +345,29 @@ export interface Job<T = unknown> {
   startedAt?: number;
   endedAt?: number;
 }
+
+export interface StorageReport {
+  dataDir: string;
+  /** Bytes per category inside the project folder. */
+  imported: number;
+  exports: number;
+  cache: number;
+  thumbs: number;
+  /** Media used in place from elsewhere on disk (not counted against the project folder). */
+  linked: number;
+  linkedMissing: number;
+  free: number | null;
+  exportFiles: { name: string; url: string; bytes: number; createdAt: number }[];
+  /** Imported media that could be shrunk: id, name, bytes. */
+  shrinkable: { id: string; name: string; bytes: number }[];
+  settings: StorageSettings;
+}
+
+export interface StorageSettings {
+  /** Clear the cache folder after every export. */
+  clearCacheAfterExport: boolean;
+  /** New imports from the file browser are linked in place instead of copied. */
+  linkByDefault: boolean;
+}
+
+export interface FsEntry { name: string; path: string; dir: boolean; bytes?: number; media?: boolean }
