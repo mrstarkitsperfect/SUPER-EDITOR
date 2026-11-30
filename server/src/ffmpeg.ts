@@ -29,6 +29,9 @@ function bundled(): { ffmpeg?: string; ffprobe?: string } {
   return out;
 }
 
+/** Path of the ffmpeg in use (yt-dlp needs it to merge downloads when ffmpeg is not on PATH). */
+export const ffmpegPath = () => FFMPEG;
+
 /** Picks working ffmpeg/ffprobe binaries. Returns where they came from, or null when none work. */
 export async function resolveFfmpeg(): Promise<string | null> {
   if (await works(FFMPEG) && await works(FFPROBE)) return process.env.FFMPEG_PATH ? "FFMPEG_PATH" : "system";

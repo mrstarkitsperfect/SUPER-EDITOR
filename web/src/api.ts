@@ -1,5 +1,5 @@
 import type {
-  ClipSuggestion, EditResult, Job, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, Timeline,
+  ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, Timeline,
 } from '../../shared/types'
 
 export interface SfxInfo { id: string; label: string; duration: number; url: string }
@@ -12,6 +12,7 @@ export interface AppState {
   accounts: SocialAccount[]
   posts: ScheduledPost[]
   sfx: SfxInfo[]
+  learnings: Learnings
   capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
 }
 
@@ -30,11 +31,23 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
 
 export const api = {
   state: () => req<AppState>('GET', '/api/state'),
-  upload: (files: File[]) => {
-    const fd = new FormData()
-    files.forEach((f) => fd.append('files', f))
-    return req<{ asset: MediaAsset; jobId: string }[]>('POST', '/api/media', fd)
-  },
+  upload: (files: File[], onProgress?: (fraction: number) => void) =>
+    new Promise<{ asset: MediaAsset; jobId: string }[]>((resolve, reject) => {
+      const fd = new FormData()
+      files.forEach((f) => fd.append('files', f))
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', '/api/media')
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
+      xhr.upload.onload = () => onProgress?.(1)
+      xhr.onerror = () => reject(new Error("Upload failed: can't reach the Stylecut server. Is `npm run dev` still running?"))
+      xhr.onload = () => {
+        let j: unknown = {}
+        try { j = JSON.parse(xhr.responseText) } catch { /* not json */ }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(j as { asset: MediaAsset; jobId: string }[])
+        else reject(new Error((j as { error?: string }).error ?? `Upload failed (${xhr.status})`))
+      }
+      xhr.send(fd)
+    }),
   deleteMedia: (id: string) => req('DELETE', `/api/media/${id}`),
   transcribe: (id: string) => req<{ jobId: string }>('POST', `/api/media/${id}/transcribe`),
   learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }) => {
@@ -51,6 +64,9 @@ export const api = {
   append: (timeline: Timeline, src: { assetId?: string; multicamId?: string }) => req<Timeline>('POST', '/api/timeline/append', { timeline, ...src }),
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
   prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
+  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
+  setMemory: (memory: string[]) => req<Learnings>('PUT', '/api/learn/memory', { memory }),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
   exportVideo: (timeline: Timeline, height = 1080) => req<{ jobId: string }>('POST', '/api/export', { timeline, height }),
   exports: () => req<{ name: string; url: string }[]>('GET', '/api/exports'),
@@ -74,3 +90,10 @@ export async function waitJob<T>(id: string, onProgress?: (p: number, msg: strin
 }
 
 export type { ClipSuggestion, EditResult }
+
+const VIDEO_EXT = /\.(mp4|mov|m4v|mkv|webm|avi|mts|m2ts|mpg|mpeg|wmv|3gp|flv|ts|hevc|mxf)$/i
+/** Browsers on Windows often give .mov/.mkv/.mts files an empty type, so check the extension too. */
+export const isVideoFile = (f: File) => f.type.startsWith('video/') || VIDEO_EXT.test(f.name)
+
+/** True for a pasted link that looks like a video page we can learn a style from. */
+export const isVideoLink = (s: string) => /^https?:\/\/\S+$/i.test(s.trim())

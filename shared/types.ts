@@ -65,12 +65,39 @@ export interface StyleProfile {
   notes: string[];
 }
 
+/** What a reference edit did and why, plus a recipe to recreate it on new footage. */
+export interface StyleBreakdown {
+  hook: { seconds: number; what: string; why: string };
+  structure: { start: number; end: number; part: string; what: string }[];
+  shots: { start: number; end: number; what: string; technique: string; why: string }[];
+  textOverlays: { start: number; text: string; position: string; animation: string; purpose: string }[];
+  soundDesign: { time: number; kind: string; why: string }[];
+  captions: string;
+  pacing: string;
+  look: string;
+  retentionTactics: string[];
+  /** Prompts the editor can run, in order, to recreate the style on the user's footage. */
+  recipe: string[];
+  /** One-paragraph explanation of why this edit keeps viewers watching. */
+  why: string;
+}
+
+/** What the editor has learned from references and approved exports. */
+export interface Learnings {
+  /** Short rules ("Cut every ~1.5s in shorts", "Always ding on numbered tips"). Fed to Claude on every edit. */
+  memory: string[];
+  examples: { at: number; kind: "reference" | "approved"; title: string; stats: Record<string, number | string>; prompts?: string[] }[];
+  approvedCount: number;
+}
+
 export interface Preset {
   id: string;
   name: string;
   videoType: string;
   creator: string;
-  source: { kind: "url" | "upload" | "manual"; ref: string };
+  source: { kind: "url" | "upload" | "manual" | "builtin" | "learned"; ref: string };
+  /** Shot-by-shot study of the reference: what was done and why. */
+  breakdown?: StyleBreakdown;
   thumb?: string;
   profile: StyleProfile;
   analyzedWithAI: boolean;

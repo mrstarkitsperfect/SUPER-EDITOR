@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
-import type { Preset, StyleProfile } from '../../../shared/types'
+import type { Learnings, Preset, StyleProfile } from '../../../shared/types'
+import { Breakdown } from '../components/Breakdown'
 import { api, waitJob } from '../api'
 
 interface Props {
   presets: Preset[]
+  learnings: Learnings
   aiOn: boolean
   onChanged: () => void
   onApply: (presetId: string) => void
@@ -40,7 +42,10 @@ function ProfileEditor({ p, onSave }: { p: Preset; onSave: (profile: Partial<Sty
   )
 }
 
-export function StylesPage({ presets, aiOn, onChanged, onApply, notify }: Props) {
+export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notify }: Props) {
+  const [open, setOpen] = useState<string | null>(null)
+  const [newRule, setNewRule] = useState('')
+  const saveMemory = async (memory: string[]) => { await api.setMemory(memory); onChanged() }
   const [mode, setMode] = useState<'link' | 'upload'>('link')
   const [url, setUrl] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -53,7 +58,7 @@ export function StylesPage({ presets, aiOn, onChanged, onApply, notify }: Props)
 
   const groups = useMemo(() => {
     const m = new Map<string, Preset[]>()
-    for (const p of presets) {
+    for (const p of presets.filter((x) => x.source.kind !== 'builtin')) {
       const k = (group === 'videoType' ? p.videoType : p.creator) || 'Other'
       m.set(k, [...(m.get(k) ?? []), p])
     }
@@ -78,9 +83,10 @@ export function StylesPage({ presets, aiOn, onChanged, onApply, notify }: Props)
 
   return (
     <div className="page styles">
+      <div className="styles-left">
       <section className="card learn">
         <h2>Learn a style</h2>
-        <p className="muted">Give Stylecut a video whose editing you like. It measures the pacing, pauses, punch-ins, color and framing{aiOn ? ', and Claude studies the frames for captions and graphics,' : ''} then saves it as a preset you can apply to your own footage.</p>
+        <p className="muted">Give Stylecut a video whose editing you like. It measures the pacing, pauses, punch-ins, color and framing{aiOn ? ', and Claude studies it shot by shot (hook, captions, text, sounds, effects, and why each one keeps people watching),' : ''} then saves it as a preset you can apply to your own footage.</p>
         <div className="seg">
           <button className={mode === 'link' ? 'on' : ''} onClick={() => setMode('link')}>Paste a link</button>
           <button className={mode === 'upload' ? 'on' : ''} onClick={() => setMode('upload')}>Upload a file</button>
@@ -103,6 +109,47 @@ export function StylesPage({ presets, aiOn, onChanged, onApply, notify }: Props)
         <p className="hint">Only use videos you have the rights to analyze. The reference file is deleted after analysis; only the measurements are kept.</p>
       </section>
 
+      <section className="card memory">
+        <h2>What Stylecut has learned</h2>
+        <p className="muted">
+          Every reference you study and every export you approve teaches the editor your taste. These rules go into every edit.
+          {` ${learnings.examples.filter((e) => e.kind === 'reference').length} references studied · ${learnings.approvedCount} approved edits.`}
+        </p>
+        {learnings.memory.length ? (
+          <ul className="memory-list">
+            {learnings.memory.map((m, i) => (
+              <li key={i}><span>{m}</span><button className="small ghost" title="Forget this" onClick={() => void saveMemory(learnings.memory.filter((_, j) => j !== i))}>✕</button></li>
+            ))}
+          </ul>
+        ) : <p className="hint">Nothing yet. Study a reference or approve an export (the 👍 next to Download).</p>}
+        <form className="ref-row" onSubmit={(e) => { e.preventDefault(); if (newRule.trim()) { void saveMemory([...learnings.memory, newRule.trim()]); setNewRule('') } }}>
+          <input value={newRule} onChange={(e) => setNewRule(e.target.value)} placeholder='Teach it a rule, e.g. "Always put captions in the center"' />
+          <button className="small">Add</button>
+        </form>
+      </section>
+      </div>
+
+      <div className="styles-right">
+      <section className="presets">
+        <div className="presets-head"><h2>Trending styles</h2><span className="muted">Built in. Editing styles that hold attention on today's feeds.</span></div>
+        <div className="preset-grid">
+          {presets.filter((p) => p.source.kind === 'builtin').map((p) => (
+            <article key={p.id} className="preset">
+              <div className="preset-body">
+                <div className="preset-title"><strong>{p.name}</strong><span className="badge">{p.profile.aspect}</span></div>
+                <span className="muted">{p.videoType} · {p.profile.avgShotLength}s/cut</span>
+                <p>{p.profile.summary}</p>
+                <div className="row">
+                  <button className="primary small" onClick={() => onApply(p.id)}>Use this style</button>
+                  <button className="small ghost" onClick={() => setOpen(open === p.id ? null : p.id)}>{open === p.id ? 'Hide' : 'Why it works'}</button>
+                </div>
+                {open === p.id && p.breakdown && <Breakdown b={p.breakdown} compact />}
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
       <section className="presets">
         <div className="presets-head">
           <h2>Your presets</h2>
@@ -112,7 +159,7 @@ export function StylesPage({ presets, aiOn, onChanged, onApply, notify }: Props)
             <button className={group === 'creator' ? 'on' : ''} onClick={() => setGroup('creator')}>Creator</button>
           </div>
         </div>
-        {!presets.length && <p className="muted">No presets yet. Learn one from a reference video.</p>}
+        {!presets.filter((x) => x.source.kind !== 'builtin').length && <p className="muted">No presets of your own yet. Learn one from a reference video, or start from a trending style above.</p>}
         {groups.map(([g, list]) => (
           <div key={g} className="preset-group">
             <h3>{g} <span className="muted">{list.length}</span></h3>
@@ -138,10 +185,12 @@ export function StylesPage({ presets, aiOn, onChanged, onApply, notify }: Props)
                     {p.profile.notes.length > 0 && <ul className="notes">{p.profile.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
                     <div className="row">
                       <button className="primary small" onClick={() => onApply(p.id)}>Apply to timeline</button>
+                      {p.breakdown && <button className="small ghost" onClick={() => setOpen(open === p.id ? null : p.id)}>{open === p.id ? 'Hide study' : 'What it does & why'}</button>}
                       <button className="small ghost" onClick={() => setEditing(editing === p.id ? null : p.id)}>Edit</button>
                       <button className="small ghost" onClick={async () => { await api.duplicatePreset(p.id); onChanged() }}>Duplicate</button>
                       <button className="small ghost" onClick={async () => { await api.deletePreset(p.id); onChanged() }}>Delete</button>
                     </div>
+                    {open === p.id && p.breakdown && <Breakdown b={p.breakdown} />}
                     {editing === p.id && (
                       <>
                         <div className="three">
@@ -159,6 +208,7 @@ export function StylesPage({ presets, aiOn, onChanged, onApply, notify }: Props)
           </div>
         ))}
       </section>
+      </div>
     </div>
   )
 }

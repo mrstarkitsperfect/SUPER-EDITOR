@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipItem, ClipSuggestion, EditResult, Region, Timeline } from '../../shared/types'
-import { api, waitJob, type AppState } from './api'
+import { api, isVideoFile, isVideoLink, waitJob, type AppState } from './api'
+import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
+import { StylePanel } from './components/StylePanel'
+import type { BinTab } from './components/MediaBin'
 import { Inspector } from './components/Inspector'
 import { MediaBin } from './components/MediaBin'
 import { MulticamStrip } from './components/MulticamStrip'
@@ -30,15 +33,22 @@ export default function App() {
   const [exporting, setExporting] = useState<string | null>(null)
   const [exported, setExported] = useState<{ url: string; name: string } | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [uploading, setUploading] = useState<{ label: string; pct: number; stage: string } | null>(null)
   const [drawing, setDrawing] = useState(false)
   const [regions, setRegions] = useState<Region[]>([])
   const [history, setHistory] = useState<{ prompt: string; explanation: string[] }[]>([])
+  const [binTab, setBinTab] = useState<BinTab>('media')
+  const [copiedStyleId, setCopiedStyleId] = useState<string | null>(null)
+  const [incomingRef, setIncomingRef] = useState<{ url?: string; file?: File; n: number } | null>(null)
+  const [autoOpen, setAutoOpen] = useState<{ presetId?: string } | null>(null)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [approved, setApproved] = useState<string | null>(null)
   const readyPosts = useRef<Set<string> | null>(null)
 
   const notify = useCallback((msg: string, kind: Toast['kind'] = 'info') => {
     const id = Date.now() + Math.random()
     setToasts((t) => [...t, { id, msg, kind }])
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 7000 : 3500)
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 15000 : 3500)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -145,18 +155,42 @@ export default function App() {
       } else if (e.key === 'ArrowLeft') setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / 30)))
       else if (e.key === 'ArrowRight') setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / 30))
       else if (e.key === 'Home') setPlayhead(0)
+      else if ((e.key === 'a' || e.key === 'A') && !e.metaKey && !e.ctrlKey) { e.preventDefault(); setAutoOpen({}) }
+      else if (e.key === '?') setHelpOpen((h) => !h)
+      else if (e.key === 'Escape') { setHelpOpen(false); setAutoOpen(null); setSelected([]) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [tab, selected, playhead, change, undo, redo, mcGroup, switchAngle])
 
+  // Dropping files anywhere imports them, instead of the browser opening the video in a new tab.
+  const uploadRef = useRef<(f: File[]) => void>(() => {})
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files')
+    const over = (e: DragEvent) => { if (hasFiles(e)) e.preventDefault() }
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e) || e.defaultPrevented) return
+      e.preventDefault()
+      uploadRef.current([...(e.dataTransfer?.files ?? [])])
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    return () => { window.removeEventListener('dragover', over); window.removeEventListener('drop', drop) }
+  }, [])
+
   // ---------- actions ----------
-  const upload = async (files: File[]) => {
+  const upload = async (all: File[]) => {
+    const files = all.filter(isVideoFile)
+    const skipped = all.length - files.length
+    if (skipped) notify(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't videos" : "isn't a video"}`, 'error')
     if (!files.length) return
-    notify(`Importing ${files.length} file${files.length > 1 ? 's' : ''}…`)
+    const label = files.length > 1 ? `${files.length} videos` : files[0].name
+    setUploading({ label, pct: 0, stage: 'Uploading' })
     try {
-      const res = await api.upload(files)
+      const res = await api.upload(files, (f) => setUploading({ label, pct: Math.round(f * 100), stage: f >= 1 ? 'Reading video' : 'Uploading' }))
+      setUploading(null)
       await refresh()
+      notify(`Imported ${label}`)
       for (const { asset, jobId } of res) {
         setProgress((p) => ({ ...p, [asset.id]: 'analyzing' }))
         waitJob(jobId, (_p, m) => setProgress((p) => ({ ...p, [asset.id]: m.toLowerCase() })))
@@ -165,9 +199,12 @@ export default function App() {
           .finally(() => setProgress((p) => { const n = { ...p }; delete n[asset.id]; return n }))
       }
     } catch (e) {
+      setUploading(null)
       notify((e as Error).message, 'error')
     }
   }
+
+  uploadRef.current = upload
 
   const append = async (src: { assetId?: string; multicamId?: string }) => {
     if (!tl) return
@@ -184,8 +221,35 @@ export default function App() {
     } else void append(data)
   }
 
+  const timelineEmpty = !tl || tl.tracks.every((t) => !t.items.length)
+
+  const runAutoEdit = async (o: AutoEditOptions) => {
+    setAutoOpen(null)
+    setTab('edit')
+    setPromptBusy('Starting')
+    setPromptResult(null)
+    try {
+      const { jobId } = await api.autoEdit(o)
+      const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
+      replaceTimeline(r.timeline)
+      setPromptResult(r)
+      setPlayhead(0)
+      setSelected([])
+      setHistory((h) => [...h.slice(-5), { prompt: o.prompt ?? 'Auto edit', explanation: r.explanation }])
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    } finally {
+      setPromptBusy(null)
+    }
+  }
+
   const runPrompt = async (prompt: string, presetId?: string) => {
     if (!tl) return
+    if (timelineEmpty && state?.media.length) {
+      const looksLikeAuto = /^auto edit/i.test(prompt)
+      await runAutoEdit({ presetId, maxDuration: null, captions: !!state.capabilities.transcription && /caption|subtitle|tiktok|reels|shorts/i.test(prompt), prompt: looksLikeAuto ? undefined : prompt })
+      return
+    }
     setPromptBusy('Sending')
     setPromptResult(null)
     try {
@@ -205,8 +269,33 @@ export default function App() {
 
   const applyPreset = async (presetId: string) => {
     setTab('edit')
-    await runPrompt('Apply this preset to the whole timeline', presetId)
+    if (timelineEmpty) await runAutoEdit({ presetId, maxDuration: null, captions: !!state?.capabilities.transcription })
+    else await runPrompt('Apply this preset to the whole timeline', presetId)
   }
+
+  const copyStyle = (presetId: string) => {
+    setCopiedStyleId(presetId)
+    const p = state?.presets.find((x) => x.id === presetId)
+    notify(`Copied "${p?.name ?? 'style'}". Press Ctrl+V on the editor (or the Paste chip) to apply it.`, 'ok')
+  }
+  const pasteStyle = () => { if (copiedStyleId) void applyPreset(copiedStyleId) }
+
+  // Ctrl+V anywhere on the editor: video files import, a link learns its style, otherwise paste the copied style.
+  const pasteRef = useRef<(e: ClipboardEvent) => void>(() => {})
+  pasteRef.current = (e: ClipboardEvent) => {
+    const tag = (e.target as HTMLElement)?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tab !== 'edit') return
+    const files = [...(e.clipboardData?.files ?? [])].filter(isVideoFile)
+    const text = e.clipboardData?.getData('text') ?? ''
+    if (files.length) { e.preventDefault(); void upload(files) }
+    else if (isVideoLink(text)) { e.preventDefault(); setBinTab('styles'); setIncomingRef((r) => ({ url: text.trim(), n: (r?.n ?? 0) + 1 })); notify('Learning the style from that link…') }
+    else if (copiedStyleId) { e.preventDefault(); pasteStyle() }
+  }
+  useEffect(() => {
+    const on = (e: ClipboardEvent) => pasteRef.current(e)
+    window.addEventListener('paste', on)
+    return () => window.removeEventListener('paste', on)
+  }, [])
 
   const createMulticam = async (ids: string[]) => {
     notify('Syncing angles by audio…')
@@ -268,9 +357,21 @@ export default function App() {
         </nav>
         <div className="top-right">
           <span className={`status-dot ${state.capabilities.ai ? 'on' : ''}`} title={state.capabilities.ai ? 'Claude is connected' : 'Set ANTHROPIC_API_KEY on the server to enable AI'}>{state.capabilities.ai ? 'AI on' : 'AI off'}</span>
+          <button className="ghost" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">?</button>
+          <button className="ghost" onClick={() => setAutoOpen({})} disabled={!state.media.length} title="Build the whole edit in one click (A)">⚡ Auto edit</button>
           <button className="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)">↶</button>
           <button className="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)">↷</button>
           {exported && <a className="button ghost" href={exported.url} download={exported.name}>Download</a>}
+          {exported && (
+            <button className="ghost" title="I like this edit: learn from it" disabled={approved === exported.url} onClick={async () => {
+              try {
+                const L = await api.approve(tl, history.map((h) => h.prompt), exported.name.replace(/\.[^.]+$/, ''))
+                setApproved(exported.url)
+                await refresh()
+                notify(`Learned from this edit (${L.approvedCount} approved so far). "My style" preset updated.`, 'ok')
+              } catch (e) { notify((e as Error).message, 'error') }
+            }}>{approved === exported.url ? 'Learned ✓' : '👍 Approve'}</button>
+          )}
           <button className="primary" onClick={doExport} disabled={!!exporting || !duration(tl)}>{exporting ?? 'Export'}</button>
         </div>
       </header>
@@ -282,6 +383,7 @@ export default function App() {
             multicams={state.multicams}
             sfx={state.sfx}
             progress={progress}
+            uploading={uploading}
             transcriptionOn={state.capabilities.transcription}
             onUpload={upload}
             onAppend={append}
@@ -293,25 +395,54 @@ export default function App() {
             }}
             onCreateMulticam={createMulticam}
             onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
+            tab={binTab}
+            onTab={setBinTab}
+            stylePanel={
+              <StylePanel
+                presets={state.presets}
+                aiOn={state.capabilities.ai}
+                copiedId={copiedStyleId}
+                incoming={incomingRef}
+                onApply={(id) => void applyPreset(id)}
+                onCopy={copyStyle}
+                onAutoEdit={(id) => setAutoOpen({ presetId: id })}
+                onChanged={refresh}
+                notify={notify}
+              />
+            }
           />
           <section className="center">
-            <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />
-            <div className="transport">
+            {timelineEmpty && state.media.length > 0 ? (
+              <AutoEdit media={state.media} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
+            ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />}
+            {!timelineEmpty && <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
               <button className="play" onClick={() => setPlaying((p) => !p)} title="Play/pause (Space)">{playing ? '❚❚' : '▶'}</button>
               <span className="muted">{tl.aspect}{tl.appliedPresetId ? ` · ${state.presets.find((p) => p.id === tl.appliedPresetId)?.name ?? ''}` : ''}</span>
-            </div>
+            </div>}
             {mcGroup && clipUnder && <MulticamStrip group={mcGroup} clip={clipUnder} playhead={playhead} playing={playing} media={state.media} onSwitch={switchAngle} />}
             <PromptBox
               presets={state.presets}
-              selectedCount={selected.length}
               busy={promptBusy}
               aiOn={state.capabilities.ai}
               result={promptResult}
+              ctx={{
+                hasMedia: state.media.length > 0,
+                timelineEmpty,
+                selectedKinds: selected.map((id) => tl.tracks.flatMap((t) => t.items).find((i) => i.id === id)?.type ?? '').filter(Boolean),
+                regionCount: regions.length,
+                hasHistory: history.length > 0,
+                hasTranscript: state.media.some((m) => m.transcript),
+                copiedStyle: state.presets.find((p) => p.id === copiedStyleId) ?? null,
+              }}
               onSubmit={runPrompt}
               onAttach={upload}
+              onAction={(a) => {
+                if (a === 'autoedit') void runAutoEdit({ maxDuration: null, captions: state.capabilities.transcription })
+                else if (a === 'undo') undo()
+                else pasteStyle()
+              }}
               drawing={drawing}
-              regionCount={regions.length}
               onToggleDraw={() => { setPlaying(false); setDrawing((d) => !d) }}
               onClearRegions={() => setRegions([])}
             />
@@ -330,7 +461,7 @@ export default function App() {
         </main>
       )}
       {tab === 'clips' && <ClipsPage media={state.media} aiOn={state.capabilities.ai} onOpen={openClip} notify={notify} />}
-      {tab === 'styles' && <StylesPage presets={state.presets} aiOn={state.capabilities.ai} onChanged={refresh} onApply={applyPreset} notify={notify} />}
+      {tab === 'styles' && <StylesPage presets={state.presets} learnings={state.learnings} aiOn={state.capabilities.ai} onChanged={refresh} onApply={applyPreset} notify={notify} />}
       {tab === 'schedule' && (
         <SchedulePage
           accounts={state.accounts}
@@ -341,7 +472,25 @@ export default function App() {
         />
       )}
 
-      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`}>{t.msg}</div>)}</div>
+      {autoOpen && (
+        <AutoEdit modal media={state.media} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
+      )}
+      {helpOpen && (
+        <div className="modal" onClick={() => setHelpOpen(false)}>
+          <div className="modal-card shortcuts" onClick={(e) => e.stopPropagation()}>
+            <h3>Shortcuts</h3>
+            <dl>
+              {([
+                ['A', 'Auto edit everything'], ['/', 'Type a prompt'], ['M', 'Talk a prompt'], ['Space', 'Play / pause'],
+                ['S', 'Split at the playhead'], ['Del', 'Delete selection'], ['1–9', 'Switch multicam angle'], ['← →', 'Step a frame (Shift: 1s)'],
+                ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'], ['Ctrl+V', 'Paste a video, a link (learns its style), or a copied style'], ['Esc', 'Deselect / close'], ['?', 'This list'],
+              ] as const).map(([k, v]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{v}</dd></div>)}
+            </dl>
+            <p className="hint">Drop videos anywhere to import. Right-click a suggestion to edit it before running.</p>
+          </div>
+        </div>
+      )}
+      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`} title="Click to dismiss" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>{t.msg}</div>)}</div>
     </div>
   )
 }

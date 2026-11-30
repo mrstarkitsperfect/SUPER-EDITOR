@@ -75,6 +75,8 @@ export interface PromptInput {
   history?: { prompt: string; explanation: string[] }[];
   /** JPEG of the frame under the playhead (or the selected clip), so Claude can see what's on screen. */
   frame?: { jpeg: Buffer; time: number };
+  /** What the editor has learned about this user's taste (from references and approved exports). */
+  memory?: string[];
 }
 
 export async function runPrompt(input: PromptInput, ctx: Ctx): Promise<EditResult> {
@@ -113,7 +115,7 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
     })),
     selectedItemIds: input.selectedItemIds,
   };
-  const presets = input.presets.map((p) => ({ id: p.id, name: p.name, videoType: p.videoType, creator: p.creator, summary: p.profile.summary }));
+  const presets = input.presets.map((p) => ({ id: p.id, name: p.name, videoType: p.videoType, creator: p.creator, summary: p.profile.summary, recipe: p.breakdown?.recipe?.slice(0, 8), retentionTactics: p.breakdown?.retentionTactics?.slice(0, 6) }));
   const selectedClips = tl.tracks.flatMap((t) => t.items.filter((i) => input.selectedItemIds.includes(i.id)).map((i) => ({ track: t.id, id: i.id, type: i.type, start: i.start, end: i.start + i.duration })));
   const transcript = words.length
     ? words.map((w) => `[${w.start.toFixed(2)}] ${w.text}`).join("\n")
@@ -139,7 +141,10 @@ Text layout: use layout "stacked" for counters with a label (DAY 0 to 100 shows 
 Selection: if the user has items selected ("1 clip selected"), a request without other timing applies to the selected item's time range (start to end).
 Follow-ups: the earlier requests are listed; "and add…", "make it louder", "move it" refer to what the last request created.
 
-Timing: use the transcript word timestamps (timeline seconds) to place items "when I say/mention X". "Until the end of the clip it's mentioned in" means until the end of the V1 clip that contains that moment. If no timing is given, start at the playhead. Keep explanations short and concrete.`,
+Timing: use the transcript word timestamps (timeline seconds) to place items "when I say/mention X". "Until the end of the clip it's mentioned in" means until the end of the V1 clip that contains that moment. If no timing is given, start at the playhead. Keep explanations short and concrete.
+
+Presets: when you apply a preset that has a recipe, also carry out its recipe steps (text, sounds, effects, captions), adapted to this footage and its transcript, unless the user asked only for pacing.
+${input.memory?.length ? `\nThis user's learned taste (from their references and approved edits). Follow it unless the request says otherwise:\n- ${input.memory.join("\n- ")}` : ""}`,
     content: [
       ...(input.frame && input.frame.jpeg.length > 1000
         ? [

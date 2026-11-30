@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type {
-  Job, MediaAsset, MulticamGroup, Preset, ScheduledPost, SocialAccount, Timeline,
+  Job, Learnings, MediaAsset, MulticamGroup, Preset, ScheduledPost, SocialAccount, Timeline,
 } from "../../shared/types.ts";
 
 export const DATA_DIR = path.resolve(process.env.STYLECUT_DATA ?? path.join(process.cwd(), "data"));
@@ -23,10 +23,11 @@ export interface DB {
   timeline: Timeline | null;
   accounts: SocialAccount[];
   posts: ScheduledPost[];
+  learnings: Learnings;
 }
 
 const DB_FILE = path.join(DATA_DIR, "db.json");
-const empty: DB = { media: [], presets: [], multicams: [], timeline: null, accounts: [], posts: [] };
+const empty: DB = { media: [], presets: [], multicams: [], timeline: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 } };
 
 export const db: DB = fs.existsSync(DB_FILE)
   ? { ...empty, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }

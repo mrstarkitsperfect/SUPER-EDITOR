@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { MediaAsset, MulticamGroup } from '../../../shared/types'
 import type { SfxInfo } from '../api'
 import { fmt } from '../timeline'
@@ -8,6 +8,7 @@ interface Props {
   multicams: MulticamGroup[]
   sfx: SfxInfo[]
   progress: Record<string, string>
+  uploading: { label: string; pct: number; stage: string } | null
   transcriptionOn: boolean
   onUpload: (files: File[]) => void
   onAppend: (src: { assetId?: string; multicamId?: string }) => void
@@ -15,32 +16,45 @@ interface Props {
   onTranscribe: (id: string) => void
   onCreateMulticam: (ids: string[]) => void
   onDeleteMulticam: (id: string) => void
+  tab: BinTab
+  onTab: (t: BinTab) => void
+  stylePanel: ReactNode
 }
+
+export type BinTab = 'media' | 'styles' | 'sfx'
 
 const drag = (data: object) => (e: React.DragEvent) => e.dataTransfer.setData('application/x-stylecut', JSON.stringify(data))
 
 export function MediaBin(p: Props) {
   const [picked, setPicked] = useState<string[]>([])
-  const [tab, setTab] = useState<'media' | 'sfx'>('media')
+  const tab = p.tab
+  const setTab = p.onTab
   const toggle = (id: string) => setPicked((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
 
   return (
     <aside
       className="bin"
       onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => { e.preventDefault(); const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('video/')); if (files.length) p.onUpload(files) }}
+      onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); p.onUpload([...e.dataTransfer.files]) }}
     >
       <div className="seg">
         <button className={tab === 'media' ? 'on' : ''} onClick={() => setTab('media')}>Media</button>
+        <button className={tab === 'styles' ? 'on' : ''} onClick={() => setTab('styles')}>Styles</button>
         <button className={tab === 'sfx' ? 'on' : ''} onClick={() => setTab('sfx')}>Sounds</button>
       </div>
       {tab === 'media' ? (
         <>
           <label className="upload">
-            <input type="file" accept="video/*" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
+            <input type="file" accept="video/*,.mov,.mkv,.mts,.m2ts,.avi,.wmv" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
             <strong>Import footage</strong>
             <span>Drop videos here or click</span>
           </label>
+          {p.uploading && (
+            <div className="uploading">
+              <div className="uploading-row"><span className="uploading-name">{p.uploading.label}</span><span>{p.uploading.stage === 'Uploading' ? `${p.uploading.pct}%` : p.uploading.stage + '…'}</span></div>
+              <div className="bar"><div style={{ width: `${p.uploading.stage === 'Uploading' ? p.uploading.pct : 100}%` }} className={p.uploading.stage === 'Uploading' ? '' : 'pulse'} /></div>
+            </div>
+          )}
           {picked.length >= 2 && (
             <button className="primary block" onClick={() => { p.onCreateMulticam(picked); setPicked([]) }}>
               Make multicam from {picked.length} angles
@@ -83,6 +97,8 @@ export function MediaBin(p: Props) {
           ))}
           {!p.media.length && <p className="hint">Tip: select two or more clips of the same moment to build a multicam. Angles sync automatically by audio.</p>}
         </>
+      ) : tab === 'styles' ? (
+        p.stylePanel
       ) : (
         <div className="sfx-list">
           <p className="hint">Drag a sound onto an audio track, or ask for it in the prompt.</p>
