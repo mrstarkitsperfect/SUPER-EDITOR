@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { AudioSettings, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
-import type { SfxInfo } from '../api'
-import { findItem, mainAngleOf } from '../timeline'
+import { api, type AudioCheck, type SfxInfo } from '../api'
+import { captionCues, findItem, mainAngleOf } from '../timeline'
 import { SYNC_METHODS } from './MediaBin'
 
 interface Props {
@@ -31,11 +31,38 @@ const CHANNELS: { v: AudioSettings['channels']; label: string; hint: string }[] 
 function AudioPanel({ timeline, onChange }: { timeline: Timeline; onChange: Props['onChange'] }) {
   const a = { ...DEFAULT_AUDIO, ...timeline.audio }
   const set = (patch: Partial<AudioSettings>) => onChange((d) => { d.audio = { ...DEFAULT_AUDIO, ...d.audio, ...patch } })
+  // listen to which side has the voice whenever the edit's sound sources change
+  const [check, setCheck] = useState<AudioCheck | null>(null)
+  const [checking, setChecking] = useState(false)
+  const sources = (timeline.tracks.find((t) => t.id === 'V1')?.items ?? []).map((i) => (i.type === 'clip' ? `${i.assetId ?? i.multicamId}:${i.angle ?? ''}` : '')).join('|')
+  const runCheck = async () => {
+    setChecking(true)
+    try { setCheck(await api.audioCheck(timeline)) } catch { setCheck(null) } finally { setChecking(false) }
+  }
+  useEffect(() => {
+    if (!sources) return
+    const t = setTimeout(() => void runCheck(), 700)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sources])
+  const suggested = check?.suggest && check.suggest !== 'stereo' ? check.suggest : null
   return (
     <div className="audio-panel">
       <h4>Audio</h4>
+      {check && (
+        <div className={'audio-check' + (suggested && a.channels !== suggested ? ' warn' : '')}>
+          <div className="lr-levels">
+            <span>L <b style={{ width: `${Math.max(2, Math.min(100, ((check.left ?? -120) + 70) / 60 * 100))}%` }} /> <em>{check.left?.toFixed(0)} dB</em></span>
+            <span>R <b style={{ width: `${Math.max(2, Math.min(100, ((check.right ?? -120) + 70) / 60 * 100))}%` }} /> <em>{check.right?.toFixed(0)} dB</em></span>
+          </div>
+          <p>{check.note}</p>
+          {suggested && a.channels !== suggested && <button className="small primary" onClick={() => set({ channels: suggested })}>Use {CHANNELS.find((c) => c.v === suggested)?.label}</button>}
+          {suggested && a.channels === suggested && <p className="ok-note">✓ Fixed: the voice now plays on both sides.</p>}
+        </div>
+      )}
+      {checking && !check && <p className="hint">Checking which side has the sound…</p>}
       <div className="chan-grid">
-        {CHANNELS.map((c) => <button key={c.v} className={a.channels === c.v ? 'on' : ''} title={c.hint} onClick={() => set({ channels: c.v })}>{c.label}</button>)}
+        {CHANNELS.map((c) => <button key={c.v} className={(a.channels === c.v ? 'on' : '') + (suggested === c.v ? ' suggest' : '')} title={c.hint + (suggested === c.v ? ' (suggested)' : '')} onClick={() => set({ channels: c.v })}>{c.label}{suggested === c.v ? ' ★' : ''}</button>)}
       </div>
       <label className="field slider">
         <span>Level <em>{a.gainDb > 0 ? '+' : ''}{a.gainDb.toFixed(0)} dB</em></span>
@@ -182,7 +209,7 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
             <option value="top">Top</option><option value="center">Center</option><option value="bottom">Bottom</option>
           </select>
         </label>
-        {timeline.captions.style !== 'none' && !timeline.captionCues?.length && <p className="hint">Captions need a transcript. Transcribe clips from the media bin.</p>}
+        {timeline.captions.style !== 'none' && !captionCues(timeline, { media, multicams }).length && <p className="hint">Captions need a transcript. Transcribe clips from the media bin.</p>}
         <AudioPanel timeline={timeline} onChange={onChange} />
         <p className="hint">Select an item on the timeline to edit it. Shortcuts: Space play, S split, Del delete, 1–9 switch multicam angle, ⌘Z undo.</p>
       </aside>

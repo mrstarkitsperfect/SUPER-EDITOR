@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ClipItem, MediaAsset, MulticamGroup } from '../../../shared/types'
-import { angleClips, clipAt, mainAngleOf, playUrl } from '../timeline'
+import { angleClips, clipAt, fixFor, mainAngleOf, playUrl } from '../timeline'
 
 interface Props {
   group: MulticamGroup
@@ -77,7 +77,7 @@ export function MulticamStrip({ group, clip, playhead, playing, media, onSwitch,
     const live = !!at
     return (
       <button key={i} className={`mc-angle ${(clip.angle ?? 0) === i ? 'on' : ''}`} onClick={() => onSwitch(i)} title={`Cut to ${a.label} (${i + 1})${live ? '' : ' · not rolling here'}${main === i ? ' · main camera' : ''}`}>
-        <video ref={(el) => { refs.current[i] = el }} src={playUrl(near)} muted preload="auto" playsInline style={{ opacity: live ? 1 : 0.25 }}
+        <video ref={(el) => { refs.current[i] = el }} src={playUrl(near)} muted preload="auto" playsInline style={{ opacity: live ? 1 : 0.25, filter: near && fixFor(group, near.id) ? `url(#cf-${near.id})` : undefined }}
           onError={() => near && onUnplayable?.(near.id)} onLoadedMetadata={(e) => { if (near && !e.currentTarget.videoWidth) onUnplayable?.(near.id) }} />
         {!live && layout === 'grid' && <em className="mc-off">Not rolling here</em>}
         <span>{name}{main === i ? ' ★' : ''}{sound && typeof group.mainAudio === 'number' ? ' 🔊' : ''}{group.wideAngle === i ? ' · wide' : ''}</span>

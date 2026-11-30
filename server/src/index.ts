@@ -4,12 +4,12 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline } from "../../shared/types.ts";
+import type { Aspect, ColorGrade, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
-import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveSource } from "./engine.ts";
-import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, needsPreview, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
-import { flatClips } from "./angles.ts";
+import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveAudio, resolveSource } from "./engine.ts";
+import { analyze, channelLevels, ffmpegPath, resolveFfmpeg, frameJpeg, needsPreview, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
+import { angleClips, flatClips, isNeutral } from "./angles.ts";
 import { addToMulticam, colorMatch, createMulticam, editClips, pickBestAudio, resyncMulticam, type ClipEdit } from "./multicam.ts";
 import { confirmBoundsWithAI, proposeBounds, type PodcastBounds } from "./podcast.ts";
 import { runPrompt } from "./planner.ts";
@@ -417,11 +417,26 @@ app.put("/api/multicam/:id", wrap((req, res) => {
   if (Array.isArray(b.angles)) b.angles.forEach((a, i) => {
     if (!g.angles[i]) return;
     if (typeof a.label === "string" && a.label.trim()) g.angles[i].label = a.label.trim().slice(0, 40);
+    if ("grade" in a) { const gr = cleanGrade(a.grade); if (gr) g.angles[i].grade = gr; else delete g.angles[i].grade; }
     if ("voiceFrom" in a) { if (typeof a.voiceFrom === "number" && g.angles[a.voiceFrom]) g.angles[i].voiceFrom = a.voiceFrom; else delete g.angles[i].voiceFrom; }
   });
+  if (b.fileGrade && typeof b.fileGrade === "object") {
+    const ids = new Set(g.angles.flatMap((a) => angleClips(a).map((c) => c.assetId)));
+    const out: Record<string, ColorGrade> = {};
+    for (const [k, v] of Object.entries(b.fileGrade)) { const gr = cleanGrade(v); if (gr && ids.has(k)) out[k] = gr; }
+    if (Object.keys(out).length) g.fileGrade = out; else delete g.fileGrade;
+  }
   save();
   res.json(g);
 }));
+/** A color grade from the editor, clamped; null when missing or neutral. */
+function cleanGrade(v: unknown): ColorGrade | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const num = (k: string, d: number, lo: number, hi: number) => { const x = Number(o[k]); return Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
+  const gr = { exposure: num("exposure", 0, -2, 2), contrast: num("contrast", 1, 0.3, 2), saturation: num("saturation", 1, 0, 2.5), temp: num("temp", 0, -1, 1), tint: num("tint", 0, -1, 1) };
+  return isNeutral(gr) ? null : gr;
+}
 app.post("/api/multicam/:id/clips", wrap(async (req, res) => {
   const g = db.multicams.find((x) => x.id === req.params.id);
   if (!g) throw new Error("No such multicam");
@@ -498,6 +513,47 @@ app.post("/api/timeline/append", wrap((req, res) => {
   db.timeline = tl;
   save();
   res.json(tl);
+}));
+/**
+ * Which side of the edit's sound has the voice: measures the files the sound comes from (weighted by how much
+ * of the edit each covers) and suggests a channel fix when one side is near silent.
+ */
+app.post("/api/audio/check", wrap(async (req, res) => {
+  const tl = (req.body?.timeline as Timeline) ?? db.timeline;
+  const v1 = tl?.tracks.find((t) => t.id === "V1");
+  const weight = new Map<string, number>();
+  for (const c of v1?.items ?? []) {
+    if (c.type !== "clip") continue;
+    const steps = Math.max(1, Math.min(30, Math.round(c.duration / 5)));
+    for (let k = 0; k < steps; k++) {
+      const r = resolveAudio(c, c.srcIn + ((k + 0.5) / steps) * c.duration, ctx());
+      if (r?.asset.hasAudio) weight.set(r.asset.id, (weight.get(r.asset.id) ?? 0) + c.duration / steps);
+    }
+  }
+  if (!weight.size) { res.json({ suggest: null, note: "No sound on the timeline yet." }); return; }
+  let L = 0, R = 0, W = 0, stereo = false;
+  const files: { name: string; channels: number; left: number; right: number }[] = [];
+  for (const [id, w] of weight) {
+    const a = db.media.find((m) => m.id === id)!;
+    if (!a.channelLevels) {
+      try { a.channelLevels = await channelLevels(assetPath(a)); save(); } catch (e) { console.warn("channels", a.name, (e as Error).message); continue; }
+    }
+    const lv = a.channelLevels;
+    files.push({ name: a.name, ...lv });
+    if (lv.channels >= 2) stereo = true;
+    // average in power so a loud side isn't dragged down by a quiet file
+    L += w * Math.pow(10, lv.left / 10); R += w * Math.pow(10, lv.right / 10); W += w;
+  }
+  if (!W) { res.json({ suggest: null, note: "Couldn't measure the sound." }); return; }
+  const left = Math.round(10 * Math.log10(L / W + 1e-12) * 10) / 10, right = Math.round(10 * Math.log10(R / W + 1e-12) * 10) / 10;
+  const diff = left - right;
+  let suggest: "stereo" | "left" | "right" = "stereo", note: string;
+  if (!stereo) note = "The sound is mono, so it already plays on both sides.";
+  else if (diff <= -15) { suggest = "right"; note = `The left side is almost silent (${left} dB vs ${right} dB on the right). Fill left with right.`; }
+  else if (diff >= 15) { suggest = "left"; note = `The right side is almost silent (${right} dB vs ${left} dB on the left). Fill right with left.`; }
+  else if (Math.abs(diff) >= 6) note = `One side is ${Math.abs(diff).toFixed(0)} dB quieter (left ${left} dB, right ${right} dB). If two people are on separate sides, try Mono.`;
+  else note = `Both sides have sound (left ${left} dB, right ${right} dB). No fill needed.`;
+  res.json({ suggest, left, right, note, files });
 }));
 app.post("/api/timeline/captions", wrap((req, res) => {
   const tl = req.body.timeline as Timeline;
@@ -659,6 +715,7 @@ app.put("/api/learn/memory", wrap((req, res) => {
 app.post("/api/export", wrap((req, res) => {
   const { timeline, height, range } = req.body as { timeline?: Timeline; height?: number; range?: [number, number] };
   const tl = timeline ?? db.timeline!;
+  buildCaptionCues(tl, ctx()); // captions follow the edit as it is now, never stale cues
   const job = startJob("export", async (u) => {
     const file = await renderTimeline(tl, ctx(), { height, range }, u);
     if (db.storage.clearCacheAfterExport) { try { clearCache(); } catch (e) { console.warn("clear cache:", (e as Error).message); } }

@@ -1,5 +1,5 @@
 // A multicam angle (camera) can hold several files: split recordings, or a camera restarted later.
-import type { AngleClip, MediaAsset, MulticamAngle, MulticamGroup } from "../../shared/types.ts";
+import type { AngleClip, ColorFix, ColorGrade, MediaAsset, MulticamAngle, MulticamGroup } from "../../shared/types.ts";
 
 export const angleClips = (a: MulticamAngle): AngleClip[] => [{ assetId: a.assetId, offset: a.offset }, ...(a.more ?? [])];
 
@@ -74,4 +74,51 @@ export function normalizeGroup(g: MulticamGroup, media: MediaAsset[]) {
 /** Per-angle confidence = its weakest file. */
 export function angleConfidence(g: MulticamGroup) {
   g.syncConfidence = g.angles.map((a) => Math.min(...angleClips(a).map((c) => g.clipConfidence?.[c.assetId] ?? 1)));
+}
+
+/**
+ * Words spoken in a multicam group, in group time. They come from the sound source first (the main-audio angle,
+ * then the preferred camera, then the main camera, then the rest), and every file adds only the stretch no
+ * earlier source covered, so split files and later restarts all count and nothing is doubled.
+ */
+export function groupWords(g: MulticamGroup, media: MediaAsset[], prefer?: number) {
+  const order = [...new Set([g.mainAudio, prefer, mainAngleOf(g, media), ...g.angles.keys()])].filter((i): i is number => typeof i === "number" && !!g.angles[i]);
+  const covered: [number, number][] = [];
+  const out: { text: string; start: number; end: number }[] = [];
+  for (const i of order) {
+    const add: [number, number][] = [];
+    for (const c of angleClips(g.angles[i])) {
+      const a = media.find((m) => m.id === c.assetId);
+      if (!a?.transcript?.words.length) continue;
+      for (const w of a.transcript.words) {
+        const s = w.start + c.offset;
+        if (covered.some(([x, y]) => s >= x && s < y)) continue;
+        out.push({ text: w.text, start: Math.round(s * 1000) / 1000, end: Math.round((w.end + c.offset) * 1000) / 1000 });
+      }
+      add.push([c.offset, c.offset + a.duration]);
+    }
+    covered.push(...add);
+  }
+  return out.sort((x, y) => x.start - y.start);
+}
+
+export const NEUTRAL_GRADE: ColorGrade = { exposure: 0, contrast: 1, saturation: 1, temp: 0, tint: 0 }
+export const isNeutral = (x?: ColorGrade) => !x || (Math.abs(x.exposure) < 0.005 && Math.abs(x.contrast - 1) < 0.005 && Math.abs(x.saturation - 1) < 0.005 && Math.abs(x.temp) < 0.005 && Math.abs(x.tint) < 0.005)
+
+/** One file's full color: its camera's match, then the camera's adjustments, then the file's own. Null when untouched. */
+export function fixFor(g: MulticamGroup | undefined, assetId: string): ColorFix | null {
+  const a = g?.angles.find((x) => angleClips(x).some((c) => c.assetId === assetId))
+  if (!g || !a) return null
+  const grades = [a.grade, g.fileGrade?.[assetId]].filter((x): x is ColorGrade => !isNeutral(x))
+  if (!a.color && !grades.length) return null
+  const f: ColorFix = { saturation: 1, ...(a.color ?? { r: 1, g: 1, b: 1, contrast: 1, brightness: 0 }) }
+  for (const x of grades) {
+    const gain = Math.pow(2, x.exposure)
+    f.r *= gain * (1 + 0.15 * x.temp)
+    f.g *= gain * (1 - 0.12 * x.tint)
+    f.b *= gain * (1 - 0.15 * x.temp)
+    f.contrast *= x.contrast
+    f.saturation = (f.saturation ?? 1) * x.saturation
+  }
+  return f
 }

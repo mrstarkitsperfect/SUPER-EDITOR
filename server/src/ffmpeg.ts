@@ -269,6 +269,20 @@ export async function measureLevels(file: string, seconds = 900): Promise<{ floo
   return { floorDb: Math.round(s.floor * 10) / 10, speechDb: Math.round(s.speech * 10) / 10, clipping: stats.samples ? stats.clipped / stats.samples : 0 };
 }
 
+/** Loudness of each side of a file's first audio stream (dBFS RMS), from up to `seconds` of it. */
+export async function channelLevels(file: string, seconds = 600): Promise<{ channels: number; left: number; right: number }> {
+  const r = await run("ffmpeg", ["-hide_banner", "-nostats", "-t", String(seconds), "-i", file, "-map", "0:a:0", "-vn", "-af", "astats=measure_perchannel=RMS_level+Peak_level:measure_overall=none", "-f", "null", "-"]);
+  const err = r.stderr.toString();
+  const rms: number[] = [];
+  for (const line of err.split(/\r?\n/)) {
+    const m = line.match(/RMS level dB:\s*(-?inf|-?[\d.]+)/i);
+    if (m) rms.push(/inf/i.test(m[1]) ? -120 : Math.max(-120, Number(m[1])));
+  }
+  if (!rms.length) throw new Error("Couldn't measure the audio channels");
+  const round = (x: number) => Math.round(x * 10) / 10;
+  return { channels: rms.length, left: round(rms[0]), right: round(rms[1] ?? rms[0]) };
+}
+
 const pct = (sorted: Float32Array | number[], q: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))] : 0;
 
 /**

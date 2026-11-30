@@ -94,6 +94,7 @@ export const api = {
   deleteMulticam: (id: string) => req('DELETE', `/api/multicam/${id}`),
   saveTimeline: (tl: Timeline) => req('PUT', '/api/timeline', tl),
   append: (timeline: Timeline, src: { assetId?: string; multicamId?: string }) => req<Timeline>('POST', '/api/timeline/append', { timeline, ...src }),
+  audioCheck: (timeline: Timeline) => req<AudioCheck>('POST', '/api/audio/check', { timeline }),
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
   prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
   autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: 'auto' | 'podcast' | 'standard'; tightenSilence?: boolean }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
@@ -154,3 +155,6 @@ export const isMediaFile = (f: File) => isVideoFile(f) || isAudioFile(f)
 
 /** True for a pasted link that looks like a video page we can learn a style from. */
 export const isVideoLink = (s: string) => /^https?:\/\/\S+$/i.test(s.trim())
+
+/** Which side of the edit's sound has the voice, and the channel fix to suggest. */
+export interface AudioCheck { suggest: 'stereo' | 'left' | 'right' | null; left?: number; right?: number; note: string; files?: { name: string; channels: number; left: number; right: number }[] }

@@ -588,3 +588,26 @@ button.icon-only { display: inline-grid; place-items: center; padding: 6px 8px; 
 .mce-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: .55; }
 .mce-wave path { stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .mce-clip.audio .mce-wave path { stroke: #0b1a12; }
+
+/* multicam editor: color */
+.mce-color { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line-2); border-radius: 9px; background: #0f1115; }
+.mce-color .seg button { font-size: 11px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mce-sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 4px 18px; }
+.mce-slider { display: grid; grid-template-columns: 82px 1fr 92px; align-items: center; gap: 8px; font-size: 12px; margin: 0; }
+.mce-slider em { font-style: normal; font-size: 11px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.mce-slider input { width: 100%; }
+
+/* audio side check */
+.audio-check { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line-2); border-radius: 8px; font-size: 12px; }
+.audio-check.warn { border-color: #b8860b; background: rgba(255, 190, 40, .06); }
+.audio-check p { margin: 0; color: var(--muted); }
+.audio-check .ok-note { color: var(--accent); }
+.lr-levels { display: flex; flex-direction: column; gap: 3px; }
+.lr-levels span { display: grid; grid-template-columns: 12px 1fr 48px; align-items: center; gap: 6px; font-size: 11px; }
+.lr-levels b { display: block; height: 6px; border-radius: 3px; background: linear-gradient(90deg, #3fbf86, #c6ff3d 70%, #ffb020 88%, #ff4d4d); }
+.lr-levels em { font-style: normal; color: var(--muted); text-align: right; }
+.chan-grid button.suggest:not(.on) { border-color: #b8860b; }
+
+/* audio meter beside the viewer */
+.stage { padding-right: 46px; }
+.audio-meter { position: absolute; right: 0; top: 0; bottom: 0; width: 42px; height: 100%; pointer-events: auto; }
