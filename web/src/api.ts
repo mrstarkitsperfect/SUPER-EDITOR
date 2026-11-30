@@ -83,12 +83,14 @@ export const api = {
   duplicatePreset: (id: string) => req<Preset>('POST', `/api/presets/${id}/duplicate`),
   deletePreset: (id: string) => req('DELETE', `/api/presets/${id}`),
   createMulticam: (assetIds: string[], name?: string) => req<{ jobId: string }>('POST', '/api/multicam', { assetIds, name }),
+  updateMulticam: (id: string, patch: Partial<MulticamGroup>) => req<MulticamGroup>('PUT', `/api/multicam/${id}`, patch),
+  matchColors: (id: string, ref?: number) => req<{ jobId: string }>('POST', `/api/multicam/${id}/color-match`, { ref }),
   deleteMulticam: (id: string) => req('DELETE', `/api/multicam/${id}`),
   saveTimeline: (tl: Timeline) => req('PUT', '/api/timeline', tl),
   append: (timeline: Timeline, src: { assetId?: string; multicamId?: string }) => req<Timeline>('POST', '/api/timeline/append', { timeline, ...src }),
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
   prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
-  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: 'auto' | 'podcast' | 'standard'; tightenSilence?: boolean }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
   approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
   setMemory: (memory: string[]) => req<Learnings>('PUT', '/api/learn/memory', { memory }),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
@@ -118,6 +120,11 @@ export type { ClipSuggestion, EditResult }
 const VIDEO_EXT = /\.(mp4|mov|m4v|mkv|webm|avi|mts|m2ts|mpg|mpeg|wmv|3gp|flv|ts|hevc|mxf)$/i
 /** Browsers on Windows often give .mov/.mkv/.mts files an empty type, so check the extension too. */
 export const isVideoFile = (f: File) => f.type.startsWith('video/') || VIDEO_EXT.test(f.name)
+
+const AUDIO_EXT = /\.(wav|mp3|m4a|aac|flac|ogg|opus|aif|aiff|wma)$/i
+export const isAudioFile = (f: File) => f.type.startsWith('audio/') || AUDIO_EXT.test(f.name)
+/** Anything we can import: footage, or audio (music, a recorder track, a mic). */
+export const isMediaFile = (f: File) => isVideoFile(f) || isAudioFile(f)
 
 /** True for a pasted link that looks like a video page we can learn a style from. */
 export const isVideoLink = (s: string) => /^https?:\/\/\S+$/i.test(s.trim())

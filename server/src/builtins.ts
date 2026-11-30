@@ -5,6 +5,8 @@ import { db, save } from "./store.ts";
 
 type Def = {
   id: string; name: string; videoType: string;
+  /** Creator best known for the look (named for recognition only, no affiliation). */
+  creator: string; about: string;
   profile: Omit<StyleProfile, "cutsPerMinute" | "shotLengthP50" | "shotLengthP90" | "notes">;
   b: Pick<StyleBreakdown, "hook" | "captions" | "pacing" | "look" | "retentionTactics" | "recipe" | "why">;
 };
@@ -13,7 +15,7 @@ const neutral = { brightness: 0, contrast: 1.05, saturation: 1.1, warmth: 0 };
 
 const DEFS: Def[] = [
   {
-    id: "builtin-hook-talking-head", name: "Hook-first talking head", videoType: "short-form",
+    id: "builtin-hook-talking-head", name: "Hormozi-style hook short", creator: "Alex Hormozi", about: "The look Alex Hormozi's shorts made famous: open on the boldest line, cut every breath, big word-by-word captions with the key word highlighted, and a zoom change on almost every sentence.", videoType: "short-form",
     profile: { avgShotLength: 1.6, silenceTrim: { enabled: true, minSilence: 0.25, padding: 0.05 }, punchIns: { enabled: true, scale: 1.22, everyNShots: 2 }, color: neutral, aspect: "9:16", captions: { style: "bold-pop", position: "center" }, transition: "hard-cut", energy: "high", summary: "Vertical talking head cut to the bone: every breath removed, a punch-in every other shot, word-by-word bold captions, payoff first." },
     b: {
       hook: { seconds: 2, what: "Opens on the most surprising line, with a bold hook title at the top", why: "Most top clips open with a shock or a direct question, never an intro" },
@@ -26,7 +28,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-high-retention-youtube", name: "High-retention YouTube", videoType: "YouTube",
+    id: "builtin-high-retention-youtube", name: "MrBeast-style retention", creator: "MrBeast", about: "MrBeast's formula for long videos: promise the payoff in the first seconds, then change something on screen every couple of seconds (cut, zoom, pop-up text, sound hit) so attention never gets a chance to drop.", videoType: "YouTube",
     profile: { avgShotLength: 2.4, silenceTrim: { enabled: true, minSilence: 0.3, padding: 0.06 }, punchIns: { enabled: true, scale: 1.18, everyNShots: 2 }, color: { brightness: 0.02, contrast: 1.1, saturation: 1.25, warmth: 0.1 }, aspect: "16:9", captions: { style: "subtle", position: "bottom" }, transition: "hard-cut", energy: "high", summary: "Bright, saturated 16:9 with jump cuts every couple of seconds, constant zoom changes, pop-up text and sound hits on every beat." },
     b: {
       hook: { seconds: 5, what: "States the promise of the video in the first line and shows the end result", why: "Sets up a question the viewer needs answered" },
@@ -39,7 +41,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-podcast-clip", name: "Podcast clip", videoType: "podcast",
+    id: "builtin-podcast-clip", name: "Viral podcast clip", creator: "podcast clip pages", about: "The vertical clip style podcast clip pages run on: start mid-thought on the most quotable line, cut between speakers, karaoke captions that light up each word.", videoType: "podcast",
     profile: { avgShotLength: 3.5, silenceTrim: { enabled: true, minSilence: 0.5, padding: 0.1 }, punchIns: { enabled: true, scale: 1.12, everyNShots: 3 }, color: { brightness: 0, contrast: 1.05, saturation: 1.05, warmth: 0.15 }, aspect: "9:16", captions: { style: "karaoke", position: "center" }, transition: "hard-cut", energy: "medium", summary: "Vertical podcast moment: starts mid-thought on the strongest line, cuts between speakers, karaoke captions." },
     b: {
       hook: { seconds: 3, what: "Starts on the most controversial or quotable line", why: "Context can come later; the line earns the next 30 seconds" },
@@ -52,7 +54,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-tips-countdown", name: "Numbered tips / listicle", videoType: "short-form",
+    id: "builtin-tips-countdown", name: "Ali Abdaal-style numbered tips", creator: "Ali Abdaal", about: "Numbered advice the way Ali Abdaal structures it: a clear count up front, a big #1, #2, #3 badge for each point, tight cuts in between, so viewers always know how far along they are.", videoType: "short-form",
     profile: { avgShotLength: 2.0, silenceTrim: { enabled: true, minSilence: 0.3, padding: 0.06 }, punchIns: { enabled: true, scale: 1.2, everyNShots: 2 }, color: neutral, aspect: "9:16", captions: { style: "bold-pop", position: "center" }, transition: "hard-cut", energy: "high", summary: "Each tip gets a big \"#1, #2…\" badge that drops in with a ding, tight cuts and captions." },
     b: {
       hook: { seconds: 2, what: "\"3 things nobody tells you about…\" with the count on screen", why: "A visible count creates an open loop: viewers stay to finish the list" },
@@ -65,7 +67,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-day-progress", name: "Day 0 → 100 progress", videoType: "short-form",
+    id: "builtin-day-progress", name: "Ryan Trahan-style day counter", creator: "Ryan Trahan", about: "The day-by-day challenge look Ryan Trahan is known for: a running day counter that speeds up as the montage builds, then a flash and a big hit on the final reveal.", videoType: "short-form",
     profile: { avgShotLength: 1.2, silenceTrim: { enabled: true, minSilence: 0.3, padding: 0.05 }, punchIns: { enabled: false, scale: 1.1, everyNShots: 3 }, color: { brightness: 0.02, contrast: 1.1, saturation: 1.15, warmth: 0.05 }, aspect: "9:16", captions: { style: "none", position: "center" }, transition: "hard-cut", energy: "high", summary: "Transformation montage with a counter that speeds up (day 0 → 100), a white flash and a big ding on the final reveal." },
     b: {
       hook: { seconds: 1, what: "Shows \"DAY 0\" on the before shot", why: "The viewer instantly wants to see day 100" },
@@ -78,7 +80,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-ugc-product", name: "UGC product ad", videoType: "product ad",
+    id: "builtin-ugc-product", name: "TikTok Shop UGC ad", creator: "TikTok Shop creators", about: "How the best-selling creator ads on TikTok Shop are cut: a problem hook, handheld and casual, the product in close-up by the middle, reaction captions and a clear call to action.", videoType: "product ad",
     profile: { avgShotLength: 1.5, silenceTrim: { enabled: true, minSilence: 0.3, padding: 0.05 }, punchIns: { enabled: true, scale: 1.25, everyNShots: 2 }, color: { brightness: 0.03, contrast: 1.05, saturation: 1.1, warmth: 0.15 }, aspect: "9:16", captions: { style: "bold-pop", position: "center" }, transition: "hard-cut", energy: "high", summary: "Handheld creator-style ad: problem hook, product close-up by the middle with a shine on it, reaction captions, clear call to action." },
     b: {
       hook: { seconds: 2, what: "Calls out the viewer's problem in text and voice", why: "Self-identification stops the scroll" },
@@ -91,7 +93,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-micro-story", name: "Micro-story (under 15s)", videoType: "short-form",
+    id: "builtin-micro-story", name: "Zach King-style micro story", creator: "Zach King", about: "Zach King's under-15-second format: a full beginning, middle and twist so short that people watch it twice, with an ending that loops straight back into the start.", videoType: "short-form",
     profile: { avgShotLength: 1.0, silenceTrim: { enabled: true, minSilence: 0.2, padding: 0.04 }, punchIns: { enabled: true, scale: 1.2, everyNShots: 2 }, color: neutral, aspect: "9:16", captions: { style: "bold-pop", position: "center" }, transition: "hard-cut", energy: "high", summary: "A complete beginning-middle-end in under 15 seconds, built to be rewatched and looped." },
     b: {
       hook: { seconds: 1, what: "Starts mid-action", why: "No setup: the story is already moving" },
@@ -104,7 +106,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-documentary", name: "Documentary / cinematic", videoType: "YouTube",
+    id: "builtin-documentary", name: "Johnny Harris-style documentary", creator: "Johnny Harris", about: "The story-led documentary feel Johnny Harris is known for: longer shots, slow push-ins, one warm consistent grade, captions only where they help, tension carried by the story.", videoType: "YouTube",
     profile: { avgShotLength: 5, silenceTrim: { enabled: true, minSilence: 0.8, padding: 0.2 }, punchIns: { enabled: true, scale: 1.08, everyNShots: 4 }, color: { brightness: -0.03, contrast: 1.12, saturation: 0.9, warmth: 0.2 }, aspect: "16:9", captions: { style: "subtle", position: "bottom" }, transition: "crossfade", energy: "low", summary: "Slow, graded, story-led: longer shots, gentle push-ins, one consistent warm grade, captions only where needed." },
     b: {
       hook: { seconds: 8, what: "Cold open on the most dramatic moment, then title", why: "Tension first, context second" },
@@ -117,7 +119,7 @@ const DEFS: Def[] = [
     },
   },
   {
-    id: "builtin-explainer", name: "Fast explainer / tutorial", videoType: "tutorial",
+    id: "builtin-explainer", name: "Result-first tutorial", creator: "top tutorial channels", about: "The tutorial structure top how-to channels use: show the finished result first, then numbered steps, with zooms on exactly where to click or look and no dead air.", videoType: "tutorial",
     profile: { avgShotLength: 3, silenceTrim: { enabled: true, minSilence: 0.35, padding: 0.07 }, punchIns: { enabled: true, scale: 1.15, everyNShots: 2 }, color: neutral, aspect: "16:9", captions: { style: "subtle", position: "bottom" }, transition: "hard-cut", energy: "medium", summary: "Shows the result first, then steps with on-screen step numbers, zooms on the important part, no dead air." },
     b: {
       hook: { seconds: 4, what: "Shows the finished result first", why: "Proves the tutorial is worth it" },
@@ -129,12 +131,26 @@ const DEFS: Def[] = [
       why: "Showing the result sets the reward, and numbered steps tell viewers exactly how far along they are.",
     },
   },
+  {
+    id: "builtin-full-podcast", name: "Diary of a CEO-style full episode", creator: "Steven Bartlett", videoType: "podcast",
+    about: "The full-length, multicam look The Diary of a CEO is known for: every camera graded to match, cuts timed to whoever is talking, nothing cut from the conversation, only the dead air where recording starts and stops.",
+    profile: { mode: "podcast", avgShotLength: 8, silenceTrim: { enabled: false, minSilence: 4, padding: 0.6 }, punchIns: { enabled: false, scale: 1.08, everyNShots: 4 }, color: { brightness: 0, contrast: 1.06, saturation: 1.02, warmth: 0.08 }, aspect: "16:9", captions: { style: "none", position: "bottom" }, transition: "hard-cut", energy: "low", summary: "Full-length podcast: cameras cut to whoever is talking, all angles color matched, only the dead start and end trimmed." },
+    b: {
+      hook: { seconds: 0, what: "The show starts where the conversation starts; no pre-show talk, no mic checks", why: "Full episodes are watched for the conversation, so the edit stays out of the way" },
+      captions: "None on the full episode; save captions for clips",
+      pacing: "Set by the conversation: a camera change when someone new takes the floor, a wide shot when people talk over each other, a short cutaway on very long answers",
+      look: "One consistent grade with every camera matched to the main angle",
+      retentionTactics: ["Cut to the speaker just before they start talking", "Never cut content or context", "Matched color so camera changes feel invisible", "One clean, steady audio source for the whole show"],
+      recipe: [],
+      why: "Long-form viewers stay for the people and the ideas. Clean audio, invisible camera changes and an edit that never loses context let the conversation carry the video.",
+    },
+  },
 ];
 
 function toPreset(d: Def): Preset {
   const p = d.profile;
   return {
-    id: d.id, name: d.name, videoType: d.videoType, creator: "Built-in",
+    id: d.id, name: d.name, videoType: d.videoType, creator: d.creator, about: d.about,
     source: { kind: "builtin", ref: "trending styles" },
     profile: { ...p, cutsPerMinute: Math.round((60 / p.avgShotLength) * 10) / 10, shotLengthP50: p.avgShotLength, shotLengthP90: Math.round(p.avgShotLength * 18) / 10, notes: [] },
     breakdown: { ...d.b, structure: [], shots: [], textOverlays: [], soundDesign: [] },

@@ -27,10 +27,11 @@ function clipThumb(it: ClipItem, src: Sources) {
   return src.media.find((m) => m.id === aid)?.thumb
 }
 
-function Waveform({ it, src, width }: { it: ClipItem; src: Sources; width: number }) {
+function Waveform({ it, src, width }: { it: Pick<ClipItem, 'assetId' | 'multicamId' | 'angle' | 'srcIn' | 'duration'>; src: Sources; width: number }) {
   const path = useMemo(() => {
     const g = it.multicamId ? src.multicams.find((m) => m.id === it.multicamId) : undefined
-    const ang = g?.angles[it.angle ?? 0]
+    // the sound comes from the group's main-audio angle when one is picked
+    const ang = g?.angles[typeof g.mainAudio === 'number' ? g.mainAudio : (it.angle ?? 0)]
     const asset = src.media.find((m) => m.id === (it.assetId ?? ang?.assetId))
     const env = asset?.analysis?.envelope
     if (!env?.length || width < 4) return ''
@@ -91,10 +92,10 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
     if (mode === 'move' && track.id === 'V1') return // main cut is ripple-locked; reorder by trimming / splitting
     const x0 = e.clientX
     const y0 = e.clientY
-    const orig = { start: it.start, duration: it.duration, srcIn: it.type === 'clip' ? it.srcIn : 0 }
+    const orig = { start: it.start, duration: it.duration, srcIn: it.type === 'clip' || it.type === 'audio' ? it.srcIn : 0 }
     let committed = false
-    const srcLen = it.type === 'clip'
-      ? (it.assetId ? sources.media.find((m) => m.id === it.assetId)?.duration : sources.multicams.find((m) => m.id === it.multicamId)?.duration) ?? Infinity
+    const srcLen = it.type === 'clip' || it.type === 'audio'
+      ? (it.assetId ? sources.media.find((m) => m.id === it.assetId)?.duration : sources.multicams.find((m) => m.id === (it as ClipItem).multicamId)?.duration) ?? Infinity
       : Infinity
     const move = (ev: MouseEvent) => {
       const dt = (ev.clientX - x0) / pps
@@ -114,10 +115,10 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
           }
         } else if (mode === 'trim-end') {
           let nd = Math.max(0.1, orig.duration + dt)
-          if (item.type === 'clip') nd = Math.min(nd, srcLen - item.srcIn)
+          if (item.type === 'clip' || item.type === 'audio') nd = Math.min(nd, srcLen - item.srcIn)
           item.duration = Math.round(nd * 1000) / 1000
           if (tr.id === 'V1') ripple(tr)
-        } else if (item.type === 'clip') {
+        } else if (item.type === 'clip' || item.type === 'audio') {
           const shift = Math.max(-orig.srcIn, Math.min(orig.duration - 0.1, dt))
           item.srcIn = Math.round((orig.srcIn + shift) * 1000) / 1000
           item.duration = Math.round((orig.duration - shift) * 1000) / 1000
@@ -200,7 +201,8 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
                       {it.type === 'flash' && <span className="tl-label">Flash</span>}
                       {it.type === 'effect' && <span className="tl-label">fx {it.effect}{it.regions.length > 1 ? ` ×${it.regions.length}` : ''}</span>}
                       {it.type === 'sfx' && <span className="tl-label">♪ {it.sound}{it.volume > 1.2 ? ' (loud)' : ''}</span>}
-                      {it.type === 'clip' && <div className="handle start" onMouseDown={(e) => startDrag(e, tr, it, 'trim-start')} />}
+                      {it.type === 'audio' && <><Waveform it={it} src={sources} width={it.duration * pps} /><span className="tl-label">♫ {sources.media.find((m) => m.id === it.assetId)?.name ?? 'Audio'}{it.duck ? ' · ducks' : ''}</span></>}
+                      {(it.type === 'clip' || it.type === 'audio') && <div className="handle start" onMouseDown={(e) => startDrag(e, tr, it, 'trim-start')} />}
                       <div className="handle end" onMouseDown={(e) => startDrag(e, tr, it, 'trim-end')} />
                     </div>
                   )

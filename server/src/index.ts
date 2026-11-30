@@ -8,8 +8,9 @@ import type { Aspect, MediaAsset, Transcript, PlanParams, Preset, Region, Schedu
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveSource } from "./engine.ts";
-import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
-import { createMulticam } from "./multicam.ts";
+import { analyze, ffmpegPath, resolveFfmpeg, frameJpeg, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
+import { colorMatch, createMulticam } from "./multicam.ts";
+import { confirmBoundsWithAI, proposeBounds, type PodcastBounds } from "./podcast.ts";
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
 import { ensureSfx } from "./sfx.ts";
@@ -74,13 +75,14 @@ async function ingest(file: string, name: string): Promise<MediaAsset> {
   const info = await probe(file);
   const aid = path.basename(file, path.extname(file));
   const thumbFile = path.join(DIRS.thumbs, `${aid}.jpg`);
-  await thumbnail(file, thumbFile, Math.min(1, info.duration / 3));
+  if (info.hasVideo) await thumbnail(file, thumbFile, Math.min(1, info.duration / 3));
+  else await waveformThumb(file, thumbFile);
   return { id: aid, name, url: urlFor(file), thumb: urlFor(thumbFile), ...info, createdAt: Date.now() };
 }
 
 function analyzeJob(asset: MediaAsset) {
   const job = startJob("analyze", async (update) => {
-    asset.analysis = await analyze(assetPath(asset), asset.duration, asset.hasAudio, update);
+    asset.analysis = await analyze(assetPath(asset), asset.duration, asset.hasAudio, update, asset.hasVideo !== false);
     save();
     if (transcriptionEnabled() && asset.hasAudio) {
       update(0.92, "Transcribing");
@@ -106,7 +108,7 @@ app.post("/api/media", upload.array("files", 20), wrap(async (req, res) => {
       fs.rmSync(f.path, { force: true });
       const msg = (e as Error).message;
       throw new Error(/ffprobe failed|Invalid data|moov atom/i.test(msg)
-        ? `${f.originalname} isn't a readable video. It may be incomplete, still syncing from OneDrive/iCloud, or use a format ffmpeg can't open.`
+        ? `${f.originalname} isn't a readable video or audio file. It may be incomplete, still syncing from OneDrive/iCloud, or use a format ffmpeg can't open.`
         : `${f.originalname}: ${msg}`);
     }
   }
@@ -283,6 +285,18 @@ app.put("/api/multicam/:id", wrap((req, res) => {
   save();
   res.json(g);
 }));
+app.post("/api/multicam/:id/color-match", wrap((req, res) => {
+  const g = db.multicams.find((x) => x.id === req.params.id);
+  if (!g) throw new Error("No such multicam");
+  const ref = Number.isInteger(req.body?.ref) ? Number(req.body.ref) : g.colorRef ?? 0;
+  const job = startJob("multicam", async (u) => {
+    u(0.2, "Matching camera colors");
+    await colorMatch(g, db.media, ref);
+    save();
+    return g;
+  }, `Color match ${g.name}`);
+  res.json({ jobId: job.id });
+}));
 app.delete("/api/multicam/:id", wrap((req, res) => {
   db.multicams = db.multicams.filter((x) => x.id !== req.params.id);
   save();
@@ -339,7 +353,7 @@ app.post("/api/prompt", wrap((req, res) => {
  * then applies a saved style or a clean default, optional captions, format and length cap.
  */
 app.post("/api/autoedit", wrap((req, res) => {
-  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[] };
+  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | "podcast" | "standard"; tightenSilence?: boolean };
   const preset = body.presetId ? db.presets.find((p) => p.id === body.presetId) : undefined;
   if (body.presetId && !preset) throw new Error("That style no longer exists");
   const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.map((m) => m.id));
@@ -352,8 +366,10 @@ app.post("/api/autoedit", wrap((req, res) => {
       if (g.angles.some((a) => wanted.has(a.assetId))) { appendSource(tl, { multicamId: g.id }, ctx()); g.angles.forEach((a) => inGroup.add(a.assetId)); }
     }
     for (const m of [...db.media].sort((a, b) => a.createdAt - b.createdAt)) {
-      if (wanted.has(m.id) && !inGroup.has(m.id)) appendSource(tl, { assetId: m.id }, ctx());
+      // loose audio files (music, voice-overs) go on audio tracks by hand, not on the picture track
+      if (wanted.has(m.id) && !inGroup.has(m.id) && m.hasVideo !== false) appendSource(tl, { assetId: m.id }, ctx());
     }
+    if (!tl.tracks.find((t) => t.id === "V1")?.items.length) throw new Error("No video to edit yet. Import footage (audio files go on an audio track).");
     u(0.4, preset ? `Applying "${preset.name}"` : "Tightening the cut");
     const params: PlanParams = preset
       ? profileToParams(preset.profile)
@@ -362,7 +378,34 @@ app.post("/api/autoedit", wrap((req, res) => {
     if (body.captions === true && params.captions.style === "none") params.captions = { style: "bold-pop", position: params.aspect === "9:16" ? "center" : "bottom" };
     if (body.captions === false) params.captions = { ...params.captions, style: "none" };
     if (body.maxDuration) params.maxDuration = body.maxDuration;
-    const explanation = applyStyle(tl, params, ctx());
+    // Full-length conversations get the podcast edit: a multicam or long footage, no length cap, no style picked.
+    const footage = tl.tracks.find((t) => t.id === "V1")!.items.reduce((s, i) => s + i.duration, 0);
+    const looksLikePodcast = !preset && !body.maxDuration && (tl.tracks.find((t) => t.id === "V1")!.items.some((i) => i.type === "clip" && i.multicamId) || footage > 15 * 60);
+    if (body.mode === "podcast" || (body.mode !== "standard" && looksLikePodcast)) {
+      if (params.mode !== "podcast") {
+        params.mode = "podcast";
+        params.punchIns = { ...params.punchIns, enabled: false };
+        params.silenceTrim = { enabled: false, minSilence: 4, padding: 0.6 };
+        params.color = { brightness: 0, contrast: 1.04, saturation: 1.02, warmth: 0.05 };
+        if (!body.aspect) params.aspect = "16:9";
+      }
+      if (body.tightenSilence !== undefined) params.silenceTrim = { enabled: body.tightenSilence, minSilence: 4, padding: 0.6 };
+    }
+    let bounds: PodcastBounds | undefined;
+    if (params.mode === "podcast") {
+      bounds = new Map();
+      for (const it of tl.tracks.find((t) => t.id === "V1")!.items) {
+        if (it.type !== "clip") continue;
+        const p = proposeBounds(it, ctx());
+        let b: { start: number; end: number; reason?: string } = { start: p.start, end: p.end };
+        if (aiEnabled()) {
+          u(0.3, "Claude is checking where the show starts and ends");
+          try { b = (await confirmBoundsWithAI(it, p, ctx())) ?? b; } catch (e) { console.warn("podcast trim check:", (e as Error).message); }
+        }
+        bounds.set(it.id, b);
+      }
+    }
+    const explanation = applyStyle(tl, params, ctx(), bounds);
     if (preset) { tl.appliedPresetId = preset.id; explanation.unshift(`Used your "${preset.name}" style.`); }
     buildCaptionCues(tl, ctx());
     if (params.captions.style !== "none" && !tl.captionCues?.length) explanation.push(transcriptionEnabled() ? "Captions turn on once the clips finish transcribing." : "Captions need transcription (ELEVENLABS_API_KEY).");
@@ -380,7 +423,7 @@ app.post("/api/autoedit", wrap((req, res) => {
     save();
     return result;
   });
-  job.label = preset ? `Auto edit · ${preset.name}` : "Auto edit";
+  job.label = preset ? `Auto edit · ${preset.name}` : body.mode === "podcast" ? "Auto edit · Podcast" : "Auto edit";
   res.json({ jobId: job.id });
 }));
 

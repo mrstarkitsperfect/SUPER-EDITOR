@@ -1,4 +1,4 @@
-import type { EffectKind, MulticamGroup, Position, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
+import type { AudioSettings, EffectKind, MediaAsset, MulticamGroup, Position, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
 import type { SfxInfo } from '../api'
 import { findItem } from '../timeline'
 
@@ -7,7 +7,78 @@ interface Props {
   selected: string[]
   multicams: MulticamGroup[]
   sfx: SfxInfo[]
+  media: MediaAsset[]
   onChange: (fn: (d: Timeline) => void, commit?: boolean) => void
+  onUpdateMulticam: (id: string, patch: Partial<MulticamGroup>) => void
+  onMatchColors: (id: string, ref: number) => void
+}
+
+const DEFAULT_AUDIO: AudioSettings = { channels: 'stereo', gainDb: 0, normalize: false, denoise: false, voice: false }
+
+const CHANNELS: { v: AudioSettings['channels']; label: string; hint: string }[] = [
+  { v: 'stereo', label: 'Normal', hint: 'Left and right as recorded' },
+  { v: 'right', label: 'Fill left with right', hint: 'The mic is only on the right side: copy it to both ears' },
+  { v: 'left', label: 'Fill right with left', hint: 'The mic is only on the left side: copy it to both ears' },
+  { v: 'mono', label: 'Mono', hint: 'Mix both sides together (two mics, one on each side)' },
+  { v: 'swap', label: 'Swap L/R', hint: 'Left and right are the wrong way round' },
+]
+
+/** Fixes for the dialogue audio of the whole edit. */
+function AudioPanel({ timeline, onChange }: { timeline: Timeline; onChange: Props['onChange'] }) {
+  const a = { ...DEFAULT_AUDIO, ...timeline.audio }
+  const set = (patch: Partial<AudioSettings>) => onChange((d) => { d.audio = { ...DEFAULT_AUDIO, ...d.audio, ...patch } })
+  return (
+    <div className="audio-panel">
+      <h4>Audio</h4>
+      <div className="chan-grid">
+        {CHANNELS.map((c) => <button key={c.v} className={a.channels === c.v ? 'on' : ''} title={c.hint} onClick={() => set({ channels: c.v })}>{c.label}</button>)}
+      </div>
+      <label className="field slider">
+        <span>Level <em>{a.gainDb > 0 ? '+' : ''}{a.gainDb.toFixed(0)} dB</em></span>
+        <input type="range" min={-20} max={20} step={1} value={a.gainDb} onChange={(e) => set({ gainDb: Number(e.target.value) })} onDoubleClick={() => set({ gainDb: 0 })} />
+      </label>
+      <div className="toggles">
+        <button className={a.normalize ? 'on' : ''} onClick={() => set({ normalize: !a.normalize })} title="Even out loud and quiet parts to podcast loudness (-16 LUFS)">Even out volume</button>
+        <button className={a.voice ? 'on' : ''} onClick={() => set({ voice: !a.voice })} title="Cut low rumble and gently compress so voices sound clearer">Clear voice</button>
+        <button className={a.denoise ? 'on' : ''} onClick={() => set({ denoise: !a.denoise })} title="Reduce steady hiss, hum and fan noise">Reduce noise</button>
+      </div>
+    </div>
+  )
+}
+
+/** Multicam sound source, wide shot and color matching. */
+function MulticamPanel({ g, media, onUpdate, onMatch }: { g: MulticamGroup; media: MediaAsset[]; onUpdate: Props['onUpdateMulticam']; onMatch: Props['onMatchColors'] }) {
+  const isCam = (i: number) => media.find((m) => m.id === g.angles[i]?.assetId)?.hasVideo !== false
+  const main = typeof g.mainAudio === 'number' ? g.mainAudio : -1
+  return (
+    <div className="mc-panel">
+      <label className="field">
+        <span>Sound from</span>
+        <select value={main} onChange={(e) => { const v = Number(e.target.value); onUpdate(g.id, { mainAudio: v < 0 ? null : v }) }}>
+          <option value={-1}>Follow the camera</option>
+          {g.angles.map((a, i) => <option key={i} value={i}>{a.label}{isCam(i) ? '' : ' (audio only)'} for the whole edit</option>)}
+        </select>
+      </label>
+      <p className="hint">Pick the camera or recorder with the cleanest sound. Using one source stops the audio jumping at every camera cut.</p>
+      <label className="field">
+        <span>Wide shot</span>
+        <select value={typeof g.wideAngle === 'number' ? g.wideAngle : -1} onChange={(e) => { const v = Number(e.target.value); onUpdate(g.id, { wideAngle: v < 0 ? null : v }) }}>
+          <option value={-1}>None</option>
+          {g.angles.map((a, i) => isCam(i) && <option key={i} value={i}>{a.label}</option>)}
+        </select>
+      </label>
+      <div className="field">
+        <span>Match colors to</span>
+        <div className="row">
+          <select value={g.colorRef ?? 0} onChange={(e) => onMatch(g.id, Number(e.target.value))}>
+            {g.angles.map((a, i) => isCam(i) && <option key={i} value={i}>{a.label}</option>)}
+          </select>
+          <button className="small" onClick={() => onMatch(g.id, g.colorRef ?? 0)} title="Measure every camera and correct white balance, exposure and contrast to match">Match colors</button>
+        </div>
+        <span className="muted small-note">{g.angles.some((a) => a.color) ? 'Cameras are color matched.' : 'Not matched yet.'}</span>
+      </div>
+    </div>
+  )
 }
 
 const POS: Position[] = ['top-left', 'top-center', 'top-right', 'center-left', 'center', 'center-right', 'bottom-left', 'bottom-center', 'bottom-right']
@@ -30,7 +101,7 @@ function Slider({ label, value, min, max, step, onChange }: { label: string; val
   )
 }
 
-export function Inspector({ timeline, selected, multicams, sfx, onChange }: Props) {
+export function Inspector({ timeline, selected, multicams, sfx, media, onChange, onUpdateMulticam, onMatchColors }: Props) {
   const item = selected.length === 1 ? findItem(timeline, selected[0]) : undefined
   const edit = (fn: (it: TimelineItem) => void) =>
     onChange((d) => { const it = findItem(d, item!.id); if (it) fn(it) })
@@ -67,6 +138,7 @@ export function Inspector({ timeline, selected, multicams, sfx, onChange }: Prop
           </select>
         </label>
         {timeline.captions.style !== 'none' && !timeline.captionCues?.length && <p className="hint">Captions need a transcript. Transcribe clips from the media bin.</p>}
+        <AudioPanel timeline={timeline} onChange={onChange} />
         <p className="hint">Select an item on the timeline to edit it. Shortcuts: Space play, S split, Del delete, 1–9 switch multicam angle, ⌘Z undo.</p>
       </aside>
     )
@@ -74,7 +146,7 @@ export function Inspector({ timeline, selected, multicams, sfx, onChange }: Prop
 
   return (
     <aside className="inspector">
-      <h3>{item.type === 'clip' ? 'Clip' : item.type === 'text' ? (item.counter ? 'Counter' : 'Text') : item.type === 'flash' ? 'Flash' : item.type === 'effect' ? 'Effect' : 'Sound effect'}</h3>
+      <h3>{item.type === 'clip' ? 'Clip' : item.type === 'text' ? (item.counter ? 'Counter' : 'Text') : item.type === 'flash' ? 'Flash' : item.type === 'effect' ? 'Effect' : item.type === 'audio' ? 'Audio' : 'Sound effect'}</h3>
       <div className="two">
         <Num label="Start" value={item.start} onChange={(v) => edit((it) => { it.start = Math.max(0, v) })} />
         <Num label="Length" value={item.duration} min={0.1} onChange={(v) => edit((it) => { it.duration = Math.max(0.1, v) })} />
@@ -87,12 +159,28 @@ export function Inspector({ timeline, selected, multicams, sfx, onChange }: Prop
             <label className="field">
               <span>Angle</span>
               <div className="seg small">
-                {multicams.find((g) => g.id === item.multicamId)?.angles.map((a, i) => (
+                {multicams.find((g) => g.id === item.multicamId)?.angles.map((a, i) => media.find((m) => m.id === a.assetId)?.hasVideo !== false && (
                   <button key={i} className={(item.angle ?? 0) === i ? 'on' : ''} onClick={() => edit((it) => { if (it.type === 'clip') it.angle = i })}>{a.label}</button>
                 ))}
               </div>
             </label>
           )}
+          {item.multicamId && (() => { const g = multicams.find((x) => x.id === item.multicamId); return g ? <MulticamPanel g={g} media={media} onUpdate={onUpdateMulticam} onMatch={onMatchColors} /> : null })()}
+          <AudioPanel timeline={timeline} onChange={onChange} />
+        </>
+      )}
+      {item.type === 'audio' && (
+        <>
+          <p className="muted">{media.find((m) => m.id === item.assetId)?.name}</p>
+          <Slider label="Volume" value={item.volume} min={0} max={2} step={0.05} onChange={(v) => edit((it) => { if (it.type === 'audio') it.volume = v })} />
+          <div className="two">
+            <Num label="Fade in (s)" value={item.fadeIn} min={0} step={0.5} onChange={(v) => edit((it) => { if (it.type === 'audio') it.fadeIn = Math.max(0, v) })} />
+            <Num label="Fade out (s)" value={item.fadeOut} min={0} step={0.5} onChange={(v) => edit((it) => { if (it.type === 'audio') it.fadeOut = Math.max(0, v) })} />
+          </div>
+          <label className="field check">
+            <input type="checkbox" checked={item.duck} onChange={(e) => edit((it) => { if (it.type === 'audio') it.duck = e.target.checked })} />
+            <span>Lower it automatically while people talk</span>
+          </label>
         </>
       )}
       {item.type === 'text' && (

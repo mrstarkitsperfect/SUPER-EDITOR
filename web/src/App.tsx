@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClipItem, ClipSuggestion, EditResult, Region, Timeline } from '../../shared/types'
-import { api, isVideoFile, isVideoLink, waitJob, type AppState } from './api'
+import type { ClipItem, ClipSuggestion, EditResult, MulticamGroup, Region, Timeline } from '../../shared/types'
+import { api, isMediaFile, isVideoLink, waitJob, type AppState } from './api'
 import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
 import { Activity, type Upload } from './components/Activity'
 import { StylePanel } from './components/StylePanel'
@@ -155,7 +155,7 @@ export default function App() {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selected.length) {
         change((d) => deleteItems(d, new Set(selected)))
         setSelected([])
-      } else if (/^[1-9]$/.test(e.key) && mcGroup && Number(e.key) <= mcGroup.angles.length) {
+      } else if (/^[1-9]$/.test(e.key) && mcGroup && Number(e.key) <= mcGroup.angles.length && state?.media.find((m) => m.id === mcGroup.angles[Number(e.key) - 1].assetId)?.hasVideo !== false) {
         switchAngle(Number(e.key) - 1)
       } else if (e.key === 'ArrowLeft') setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / 30)))
       else if (e.key === 'ArrowRight') setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / 30))
@@ -166,7 +166,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tab, selected, playhead, change, undo, redo, mcGroup, switchAngle])
+  }, [tab, selected, playhead, change, undo, redo, mcGroup, switchAngle, state?.media])
 
   // Dropping files anywhere imports them, instead of the browser opening the video in a new tab.
   const uploadRef = useRef<(f: File[]) => void>(() => {})
@@ -185,9 +185,9 @@ export default function App() {
 
   // ---------- actions ----------
   const upload = async (all: File[]) => {
-    const files = all.filter(isVideoFile)
+    const files = all.filter(isMediaFile)
     const skipped = all.length - files.length
-    if (skipped) notify(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't videos" : "isn't a video"}`, 'error')
+    if (skipped) notify(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't video or audio" : "isn't video or audio"}`, 'error')
     if (!files.length) return
     setActivityOpen(true)
     // one request per file: each gets its own progress, and one bad file doesn't sink the rest
@@ -227,7 +227,28 @@ export default function App() {
         const tr = trackId.startsWith('A') && trackId !== 'A1' ? ensureTrack(d, trackId) : ensureTrack(d, 'A2')
         tr.items.push({ id: uid(), type: 'sfx', start: Math.round(time * 100) / 100, duration: info?.duration ?? 1, sound: data.sfx!, volume: 1 })
       })
+    } else if (data.assetId && state?.media.find((m) => m.id === data.assetId)?.hasVideo === false) {
+      // audio files (music, voice-over) go on an audio track where they were dropped
+      const asset = state.media.find((m) => m.id === data.assetId)!
+      change((d) => {
+        const tr = trackId.startsWith('A') && trackId !== 'A1' ? ensureTrack(d, trackId) : ensureTrack(d, 'A2')
+        tr.items.push({ id: uid(), type: 'audio', assetId: asset.id, start: Math.round(time * 100) / 100, duration: asset.duration, srcIn: 0, volume: 0.6, fadeIn: 1, fadeOut: 2, duck: true })
+      })
     } else void append(data)
+  }
+
+  const updateMulticam = async (id: string, patch: Partial<MulticamGroup>) => {
+    // show it right away, then save
+    setState((st) => st && { ...st, multicams: st.multicams.map((g) => (g.id === id ? { ...g, ...patch } : g)) })
+    try { await api.updateMulticam(id, patch) } catch (e) { notify((e as Error).message, 'error'); void refresh() }
+  }
+  const matchColors = async (id: string, ref: number) => {
+    try {
+      const { jobId } = await api.matchColors(id, ref)
+      await waitJob(jobId)
+      await refresh()
+      notify('Cameras color matched', 'ok')
+    } catch (e) { notify((e as Error).message, 'error') }
   }
 
   const timelineEmpty = !tl || tl.tracks.every((t) => !t.items.length)
@@ -294,7 +315,7 @@ export default function App() {
   pasteRef.current = (e: ClipboardEvent) => {
     const tag = (e.target as HTMLElement)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tab !== 'edit') return
-    const files = [...(e.clipboardData?.files ?? [])].filter(isVideoFile)
+    const files = [...(e.clipboardData?.files ?? [])].filter(isMediaFile)
     const text = e.clipboardData?.getData('text') ?? ''
     if (files.length) { e.preventDefault(); void upload(files) }
     else if (isVideoLink(text)) { e.preventDefault(); setBinTab('styles'); setIncomingRef((r) => ({ url: text.trim(), n: (r?.n ?? 0) + 1 })); notify('Learning the style from that link…') }
@@ -426,7 +447,7 @@ export default function App() {
           />
           <section className="center">
             {timelineEmpty && state.media.length > 0 ? (
-              <AutoEdit media={state.media} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
+              <AutoEdit media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
             ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} />}
             {!timelineEmpty && <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
@@ -460,7 +481,7 @@ export default function App() {
               onClearRegions={() => setRegions([])}
             />
           </section>
-          <Inspector timeline={tl} selected={selected} multicams={state.multicams} sfx={state.sfx} onChange={change} />
+          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} />
           <TimelineView
             timeline={tl}
             sources={sources}
@@ -486,7 +507,7 @@ export default function App() {
       )}
 
       {autoOpen && (
-        <AutoEdit modal media={state.media} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
+        <AutoEdit modal media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
       )}
       {helpOpen && (
         <div className="modal" onClick={() => setHelpOpen(false)}>

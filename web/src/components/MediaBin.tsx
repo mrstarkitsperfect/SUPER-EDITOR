@@ -45,9 +45,9 @@ export function MediaBin(p: Props) {
       {tab === 'media' ? (
         <>
           <label className="upload">
-            <input type="file" accept="video/*,.mov,.mkv,.mts,.m2ts,.avi,.wmv" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
-            <strong>Import footage</strong>
-            <span>Drop videos here or click</span>
+            <input type="file" accept="video/*,audio/*,.mov,.mkv,.mts,.m2ts,.avi,.wmv,.wav,.mp3,.m4a,.flac" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
+            <strong>Import footage or audio</strong>
+            <span>Drop videos, music or recorder tracks here, or click</span>
           </label>
           {p.uploading && (
             <div className="uploading">
@@ -83,19 +83,19 @@ export function MediaBin(p: Props) {
               <div className="asset-meta">
                 <strong title={m.name}>{m.name}</strong>
                 <span>
-                  {m.width}×{m.height}
+                  {m.hasVideo === false ? '♫ Audio' : `${m.width}×${m.height}`}
                   {p.progress[m.id] ? ` · ${p.progress[m.id]}` : m.analysis ? ` · ${m.analysis.silences.length} pauses` : ''}
                   {m.transcript ? ' · transcript' : ''}
                 </span>
                 <div className="row">
-                  <button className="small" onClick={() => p.onAppend({ assetId: m.id })}>Add</button>
+                  <button className="small" onClick={() => p.onAppend({ assetId: m.id })} title={m.hasVideo === false ? 'Put it on an audio track (music bed, lowered under speech)' : 'Add to the end of the timeline'}>{m.hasVideo === false ? 'Add as music' : 'Add'}</button>
                   {p.transcriptionOn && !m.transcript && m.hasAudio && <button className="small ghost" onClick={() => p.onTranscribe(m.id)}>Transcribe</button>}
                   <button className="small ghost" onClick={() => p.onDelete(m.id)}>✕</button>
                 </div>
               </div>
             </div>
           ))}
-          {!p.media.length && <p className="hint">Tip: select two or more clips of the same moment to build a multicam. Angles sync automatically by audio.</p>}
+          {!p.media.length && <p className="hint">Tip: select two or more clips of the same moment to build a multicam. Angles sync automatically by audio. Include a separate recorder or mic track and it becomes the sound for the whole edit.</p>}
         </>
       ) : tab === 'styles' ? (
         p.stylePanel

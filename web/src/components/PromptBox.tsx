@@ -182,7 +182,7 @@ export function PromptBox({ presets, busy, aiOn, result, ctx, onSubmit, onAttach
             <svg viewBox="0 0 20 20" width="16" height="16"><path d="M5 2v13h13M2 5h13v13" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
           </button>
           {ctx.regionCount > 0 && <button className="chip" onClick={onClearRegions} title="Clear boxes">{ctx.regionCount} box{ctx.regionCount > 1 ? 'es' : ''} ✕</button>}
-          <input ref={fileRef} type="file" accept="video/*,.mov,.mkv,.mts" multiple hidden onChange={(e) => { onAttach([...(e.target.files ?? [])]); e.target.value = '' }} />
+          <input ref={fileRef} type="file" accept="video/*,audio/*,.mov,.mkv,.mts,.wav,.mp3,.m4a,.flac" multiple hidden onChange={(e) => { onAttach([...(e.target.files ?? [])]); e.target.value = '' }} />
           <select className="chip" value={presetId} onChange={(e) => setPresetId(e.target.value)} title="Style to use with this prompt">
             <option value="">No style</option>
             {presets.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.creator}</option>)}

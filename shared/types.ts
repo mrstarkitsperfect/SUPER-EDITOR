@@ -35,6 +35,8 @@ export interface MediaAsset {
   height: number;
   fps: number;
   hasAudio: boolean;
+  /** false for audio-only files (a recorder or mic track). Missing means true. */
+  hasVideo?: boolean;
   analysis?: Analysis;
   transcript?: Transcript;
   createdAt: number;
@@ -63,6 +65,8 @@ export interface StyleProfile {
   summary: string;
   /** Extra notes (b-roll, music, sound effects) the engine can't apply yet. */
   notes: string[];
+  /** "podcast" = full-length conversation edit (see PlanParams.mode). */
+  mode?: "standard" | "podcast";
 }
 
 /** What a reference edit did and why, plus a recipe to recreate it on new footage. */
@@ -99,6 +103,8 @@ export interface Preset {
   /** Shot-by-shot study of the reference: what was done and why. */
   breakdown?: StyleBreakdown;
   thumb?: string;
+  /** For built-in styles: who the look is best known from, and what it is, in a sentence or two. */
+  about?: string;
   profile: StyleProfile;
   analyzedWithAI: boolean;
   createdAt: number;
@@ -109,6 +115,19 @@ export interface MulticamAngle {
   label: string;
   /** Seconds into the group timeline where this angle's first frame sits. */
   offset: number;
+  /** Correction that makes this camera look like the reference camera. */
+  color?: ColorFix;
+  /** Angle whose audio tells when this camera's subject talks (their own mic). Default: this angle. */
+  voiceFrom?: number;
+}
+
+/** Per-camera color correction: channel gains, then contrast/brightness around mid grey. */
+export interface ColorFix {
+  r: number;
+  g: number;
+  b: number;
+  contrast: number;
+  brightness: number;
 }
 
 export interface MulticamGroup {
@@ -118,6 +137,12 @@ export interface MulticamGroup {
   duration: number;
   /** How confident the audio sync was for each angle (0..1). */
   syncConfidence: number[];
+  /** Angle that supplies the sound for the whole edit. Missing or null: sound follows the camera. */
+  mainAudio?: number | null;
+  /** The wide / two-shot camera, used when people talk over each other or a shot runs long. */
+  wideAngle?: number | null;
+  /** Angle the others were color matched to. */
+  colorRef?: number;
 }
 
 export type TextAnim = "none" | "fade" | "drop-down" | "slide-up" | "pop" | "slide-left";
@@ -188,7 +213,20 @@ export interface SfxItem extends ItemBase {
   volume: number; // 0..2
 }
 
-export type TimelineItem = ClipItem | TextItem | FlashItem | SfxItem | EffectItem;
+/** An imported audio file (music, a voice-over, a separate recording) on an audio track. */
+export interface AudioItem extends ItemBase {
+  type: "audio";
+  assetId: string;
+  /** Start point inside the file (seconds). */
+  srcIn: number;
+  volume: number; // 0..2
+  fadeIn: number; // seconds
+  fadeOut: number; // seconds
+  /** Lower this under the dialogue automatically (music bed). */
+  duck: boolean;
+}
+
+export type TimelineItem = ClipItem | TextItem | FlashItem | SfxItem | EffectItem | AudioItem;
 
 export interface Track {
   id: string; // "V1", "A2"...
@@ -196,6 +234,19 @@ export interface Track {
   muted: boolean;
   hidden: boolean;
   items: TimelineItem[];
+}
+
+/** Fixes for the main audio (the dialogue), applied to the whole edit. */
+export interface AudioSettings {
+  /** left = left channel on both sides ("fill right with left"), right = the opposite, mono = both mixed, swap = L/R swapped. */
+  channels: "stereo" | "left" | "right" | "mono" | "swap";
+  gainDb: number;
+  /** Even out the level to a podcast loudness (-16 LUFS). */
+  normalize: boolean;
+  /** Remove steady background hiss / hum. */
+  denoise: boolean;
+  /** Cut rumble and gently compress for clearer speech. */
+  voice: boolean;
 }
 
 export interface Timeline {
@@ -207,6 +258,7 @@ export interface Timeline {
   /** Caption cues in timeline time, generated from transcripts. */
   captionCues?: { start: number; end: number; text: string }[];
   appliedPresetId?: string;
+  audio?: AudioSettings;
 }
 
 /** Parameters the planner feeds the deterministic edit engine. */
@@ -222,6 +274,11 @@ export interface PlanParams {
   maxDuration: number | null;
   /** For multicam: switch angles on speaker changes. */
   multicamAutoSwitch: boolean;
+  /**
+   * "podcast": full-length conversation. Keeps everything that is said, trims only dead air
+   * at the very start and end, and cuts cameras to whoever is talking.
+   */
+  mode?: "standard" | "podcast";
 }
 
 export interface EditResult {

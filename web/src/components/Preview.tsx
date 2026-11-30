@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ClipItem, EffectItem, Position, Region, TextItem, Timeline } from '../../../shared/types'
+import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
 import type { SfxInfo } from '../api'
-import { aspectRatio, counterText, duration, itemAt, resolveClip, type Sources } from '../timeline'
+import { aspectRatio, counterText, duration, itemAt, resolveAudio, resolveClip, type Sources } from '../timeline'
 
 interface Props {
   timeline: Timeline
@@ -26,6 +26,54 @@ export function colorFilter(c: Timeline['color']) {
   const warm = Math.max(0, c.warmth)
   const cool = Math.max(0, -c.warmth)
   return `brightness(${(1 + c.brightness * 2).toFixed(3)}) contrast(${c.contrast.toFixed(3)}) saturate(${c.saturation.toFixed(3)}) sepia(${(warm * 0.35).toFixed(3)}) hue-rotate(${(cool * 18).toFixed(1)}deg)`
+}
+
+/** SVG filter matching the export's camera color match (channel gains, then contrast around mid grey). */
+function ColorFixDefs({ fixes }: { fixes: [string, ColorFix][] }) {
+  if (!fixes.length) return null
+  return (
+    <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden>
+      <defs>
+        {fixes.map(([id, f]) => (
+          <filter key={id} id={`cf-${id}`} colorInterpolationFilters="sRGB">
+            <feComponentTransfer>
+              <feFuncR type="linear" slope={f.r * f.contrast} intercept={0.5 * (1 - f.contrast) + f.brightness} />
+              <feFuncG type="linear" slope={f.g * f.contrast} intercept={0.5 * (1 - f.contrast) + f.brightness} />
+              <feFuncB type="linear" slope={f.b * f.contrast} intercept={0.5 * (1 - f.contrast) + f.brightness} />
+            </feComponentTransfer>
+          </filter>
+        ))}
+      </defs>
+    </svg>
+  )
+}
+
+/** Per-element WebAudio route: channel fix (fill left/right, mono, swap), level and a gentle compressor. */
+interface Route { ll: GainNode; lr: GainNode; rl: GainNode; rr: GainNode; gain: GainNode; comp: DynamicsCompressorNode }
+function makeRoute(ctx: AudioContext, el: HTMLMediaElement): Route {
+  const src = ctx.createMediaElementSource(el)
+  const up = ctx.createGain()
+  up.channelCount = 2; up.channelCountMode = 'explicit'; up.channelInterpretation = 'speakers' // mono files play on both sides
+  const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2)
+  const g = () => ctx.createGain()
+  const r: Route = { ll: g(), lr: g(), rl: g(), rr: g(), gain: g(), comp: ctx.createDynamicsCompressor() }
+  src.connect(up).connect(split)
+  split.connect(r.ll, 0); r.ll.connect(merge, 0, 0)
+  split.connect(r.lr, 0); r.lr.connect(merge, 0, 1)
+  split.connect(r.rl, 1); r.rl.connect(merge, 0, 0)
+  split.connect(r.rr, 1); r.rr.connect(merge, 0, 1)
+  merge.connect(r.comp).connect(r.gain).connect(ctx.destination)
+  return r
+}
+function setRoute(r: Route, a: AudioSettings | undefined, gain: number) {
+  const ch = a?.channels ?? 'stereo'
+  const m = ch === 'left' ? [1, 1, 0, 0] : ch === 'right' ? [0, 0, 1, 1] : ch === 'mono' ? [0.5, 0.5, 0.5, 0.5] : ch === 'swap' ? [0, 1, 1, 0] : [1, 0, 0, 1]
+  r.ll.gain.value = m[0]; r.lr.gain.value = m[1]; r.rl.gain.value = m[2]; r.rr.gain.value = m[3]
+  const squeeze = !!(a?.normalize || a?.voice)
+  r.comp.threshold.value = squeeze ? -26 : 0
+  r.comp.ratio.value = squeeze ? 3 : 1
+  r.comp.knee.value = 10
+  r.gain.gain.value = gain * Math.pow(10, (a?.gainDb ?? 0) / 20) * (squeeze ? 1.5 : 1)
 }
 
 function placement(p: Position): React.CSSProperties {
@@ -146,6 +194,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
   const v1 = timeline.tracks.find((t) => t.id === 'V1')
   const a1 = timeline.tracks.find((t) => t.id === 'A1')
 
+  const audioItems = useMemo(() => timeline.tracks.filter((t) => t.kind === 'audio' && !t.muted).flatMap((t) => t.items.filter((i): i is AudioItem => i.type === 'audio')), [timeline])
   const usedAssets = useMemo(() => {
     const ids = new Set<string>()
     for (const it of v1?.items ?? []) {
@@ -153,8 +202,14 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
       if (it.assetId) ids.add(it.assetId)
       else sources.multicams.find((g) => g.id === it.multicamId)?.angles.forEach((a) => ids.add(a.assetId))
     }
+    for (const it of audioItems) ids.add(it.assetId)
     return sources.media.filter((m) => ids.has(m.id))
-  }, [v1, sources])
+  }, [v1, sources, audioItems])
+  const colorFixes = useMemo(() => {
+    const out = new Map<string, ColorFix>()
+    for (const g of sources.multicams) for (const a of g.angles) if (a.color) out.set(a.assetId, a.color)
+    return [...out.entries()]
+  }, [sources])
 
   // fit the frame inside the stage keeping the timeline aspect
   useLayoutEffect(() => {
@@ -172,6 +227,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
 
   const clip = v1 ? (itemAt(v1, playhead) as ClipItem | undefined) : undefined
   const resolved = clip?.type === 'clip' ? resolveClip(clip, playhead, sources) : null
+  const heard = clip?.type === 'clip' ? resolveAudio(clip, playhead, sources) : null
 
   // ---- playback clock ----
   const clock = useRef({ startWall: 0, startT: 0 })
@@ -228,20 +284,39 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing])
 
-  // keep the active <video> in step with the clock
+  // keep every media element in step with the clock: the picture, the dialogue source and any music
+  const routes = useRef(new Map<HTMLMediaElement, Route>())
   useEffect(() => {
+    const ctx = audioCtx.current
+    const mainAsset = heard && heard.time >= 0 && heard.time <= heard.asset.duration ? heard.asset : null
+    // is anyone talking right now? (lowers ducking music)
+    const env = mainAsset?.analysis?.envelope
+    const talking = !!env?.length && (env[Math.floor(heard!.time * 10)] ?? 0) > 0.12
     for (const [aid, v] of videos.current) {
-      const active = resolved?.asset.id === aid && resolved.time >= 0
-      if (!active) { if (!v.paused) v.pause(); continue }
-      v.muted = !!a1?.muted
-      v.volume = Math.min(1, clip?.volume ?? 1)
-      const drift = Math.abs(v.currentTime - resolved!.time)
+      const pic = resolved?.asset.id === aid && resolved.time >= 0
+      const dlg = mainAsset?.id === aid
+      const music = audioItems.find((it) => it.assetId === aid && playhead >= it.start && playhead < it.start + it.duration)
+      const target = pic ? resolved!.time : dlg ? heard!.time : music ? music.srcIn + (playhead - music.start) : null
+      if (target == null) { if (!v.paused) v.pause(); continue }
+      // picture and sound from the same file share one element; a separate main audio gets its own
+      let level = 0
+      if (dlg && !a1?.muted) level = Math.min(2, clip?.volume ?? 1)
+      else if (music && !dlg && !pic) {
+        const into = playhead - music.start, left = music.start + music.duration - playhead
+        const fade = Math.min(1, music.fadeIn > 0 ? into / music.fadeIn : 1, music.fadeOut > 0 ? left / music.fadeOut : 1)
+        level = music.volume * Math.max(0, fade) * (music.duck && talking ? 0.3 : 1)
+      }
+      if (ctx && !routes.current.has(v)) { try { routes.current.set(v, makeRoute(ctx, v)) } catch { /* already routed */ } }
+      const route = routes.current.get(v)
+      if (route) { v.muted = level === 0; v.volume = 1; setRoute(route, dlg ? timeline.audio : undefined, level) }
+      else { v.muted = level === 0; v.volume = Math.min(1, level) }
+      const drift = Math.abs(v.currentTime - target)
       if (playing) {
-        if (drift > 0.25) v.currentTime = resolved!.time
+        if (drift > 0.25) v.currentTime = target
         if (v.paused) void v.play().catch(() => {})
       } else {
         if (!v.paused) v.pause()
-        if (drift > 0.02) v.currentTime = resolved!.time
+        if (drift > 0.02) v.currentTime = target
       }
     }
   })
@@ -258,7 +333,10 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
   return (
     <div className="stage">
       <div ref={frameRef} className="frame" style={{ width: frame.w, height: frame.h }}>
-        {usedAssets.map((a) => (
+        <ColorFixDefs fixes={colorFixes} />
+        {usedAssets.map((a: MediaAsset) => a.hasVideo === false ? (
+          <audio key={a.id} ref={(el) => { if (el) videos.current.set(a.id, el as unknown as HTMLVideoElement); else videos.current.delete(a.id) }} src={a.url} preload="auto" />
+        ) : (
           <video
             key={a.id}
             ref={(el) => { if (el) videos.current.set(a.id, el); else videos.current.delete(a.id) }}
@@ -269,7 +347,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
             style={{
               opacity: resolved?.asset.id === a.id && resolved.time >= 0 ? 1 : 0,
               transform: `${shake}scale(${zoom * (shaking ? 1.04 : 1)})`,
-              filter: colorFilter(timeline.color),
+              filter: `${colorFixes.some(([id]) => id === a.id) ? `url(#cf-${a.id}) ` : ''}${colorFilter(timeline.color)}`,
             }}
           />
         ))}
