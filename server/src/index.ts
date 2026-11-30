@@ -8,7 +8,7 @@ import type { MediaAsset, Preset, Region, ScheduledPost, SocialAccount, Timeline
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, buildCaptionCues, emptyTimeline, resolveSource } from "./engine.ts";
-import { analyze, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
+import { analyze, ffmpegAvailable, frameJpeg, probe, run, thumbnail } from "./ffmpeg.ts";
 import { createMulticam } from "./multicam.ts";
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
@@ -31,7 +31,13 @@ const upload = multer({
   limits: { fileSize: 8 * 1024 * 1024 * 1024 },
 });
 
-const sfxLib = await ensureSfx();
+const hasFfmpeg = await ffmpegAvailable();
+if (!hasFfmpeg) {
+  console.error("\n  ffmpeg was not found, so uploads, previews and exports won't work yet.");
+  console.error("  Install it (Windows: winget install Gyan.FFmpeg), then close and reopen the terminal.");
+  console.error("  Or set FFMPEG_PATH and FFPROBE_PATH in server/.env to the full paths of ffmpeg.exe and ffprobe.exe.\n");
+}
+const sfxLib = hasFfmpeg ? await ensureSfx().catch((e: Error) => { console.error("Sound effects unavailable:", e.message); return []; }) : [];
 if (!db.timeline) { db.timeline = emptyTimeline(); save(); }
 const ctx = () => ({ media: db.media, multicams: db.multicams });
 

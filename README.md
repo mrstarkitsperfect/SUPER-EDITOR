@@ -27,6 +27,18 @@ cp server/.env.example server/.env   # optional: add API keys
 npm run dev            # API on :8787, editor on http://localhost:5173
 ```
 
+On Windows (PowerShell):
+
+```powershell
+winget install OpenJS.NodeJS.LTS; winget install Git.Git; winget install Gyan.FFmpeg
+# close and reopen PowerShell so ffmpeg is on PATH, then:
+npm run setup
+copy server\.env.example server\.env; notepad server\.env
+npm run dev
+```
+
+If the server says ffmpeg was not found, open a new terminal, or set `FFMPEG_PATH` / `FFPROBE_PATH` in `server/.env`.
+
 Production-style single server:
 
 ```bash

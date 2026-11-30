@@ -7,9 +7,19 @@ export interface RunResult {
   stderr: string;
 }
 
+/** ffmpeg / ffprobe executables. Override in server/.env when they are not on PATH (common right after a Windows install). */
+export const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
+export const FFPROBE = process.env.FFPROBE_PATH || "ffprobe";
+
+/** True when ffmpeg can be started. */
+export async function ffmpegAvailable(): Promise<boolean> {
+  try { return (await run("ffmpeg", ["-version"])).code === 0; } catch { return false; }
+}
+
 export function run(cmd: string, args: string[], onStderr?: (line: string) => void): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const bin = cmd === "ffmpeg" ? FFMPEG : cmd === "ffprobe" ? FFPROBE : cmd;
+    const p = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
     let err = "";
     p.stdout.on("data", (d: Buffer) => out.push(d));
@@ -19,7 +29,8 @@ export function run(cmd: string, args: string[], onStderr?: (line: string) => vo
       if (err.length > 4_000_000) err = err.slice(-2_000_000);
       if (onStderr) s.split(/\r?\n/).forEach((l) => l && onStderr(l));
     });
-    p.on("error", reject);
+    p.on("error", (e: NodeJS.ErrnoException) =>
+      reject(e.code === "ENOENT" ? new Error(`${cmd} was not found. Install ffmpeg and open a new terminal, or set ${cmd === "ffprobe" ? "FFPROBE_PATH" : "FFMPEG_PATH"} in server/.env to its full path.`) : e));
     p.on("close", (code) => resolve({ code: code ?? 1, stdout: Buffer.concat(out), stderr: err }));
   });
 }
