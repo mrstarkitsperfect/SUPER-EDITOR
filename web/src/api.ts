@@ -1,5 +1,5 @@
 import type {
-  ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, Timeline,
+  ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, StorageReport, StorageSettings, FsEntry, SyncMethod, Timeline,
 } from '../../shared/types'
 
 export interface SfxInfo { id: string; label: string; duration: number; url: string }
@@ -13,6 +13,7 @@ export interface AppState {
   posts: ScheduledPost[]
   sfx: SfxInfo[]
   learnings: Learnings
+  storage: StorageSettings
   capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
 }
 
@@ -82,7 +83,8 @@ export const api = {
   updatePreset: (id: string, patch: Partial<Preset>) => req<Preset>('PUT', `/api/presets/${id}`, patch),
   duplicatePreset: (id: string) => req<Preset>('POST', `/api/presets/${id}/duplicate`),
   deletePreset: (id: string) => req('DELETE', `/api/presets/${id}`),
-  createMulticam: (assetIds: string[], name?: string) => req<{ jobId: string }>('POST', '/api/multicam', { assetIds, name }),
+  createMulticam: (assetIds: string[], opts: { name?: string; method?: SyncMethod; thorough?: boolean } = {}) => req<{ jobId: string }>('POST', '/api/multicam', { assetIds, ...opts }),
+  resyncMulticam: (id: string, method: SyncMethod, thorough = false) => req<{ jobId: string }>('POST', `/api/multicam/${id}/resync`, { method, thorough }),
   updateMulticam: (id: string, patch: Partial<MulticamGroup>) => req<MulticamGroup>('PUT', `/api/multicam/${id}`, patch),
   matchColors: (id: string, ref?: number) => req<{ jobId: string }>('POST', `/api/multicam/${id}/color-match`, { ref }),
   deleteMulticam: (id: string) => req('DELETE', `/api/multicam/${id}`),
@@ -103,6 +105,17 @@ export const api = {
   publishPost: (id: string) => req<ScheduledPost>('POST', `/api/posts/${id}/publish`),
   deletePost: (id: string) => req('DELETE', `/api/posts/${id}`),
   job: <T>(id: string) => req<Job<T>>('GET', `/api/jobs/${id}`),
+  analyzeAll: () => req<{ jobId: string }>('POST', '/api/media/analyze-all'),
+  // storage
+  browse: (path?: string) => req<{ path: string | null; parent: string | null; entries: FsEntry[] }>('GET', `/api/fs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  linkMedia: (paths: string[]) => req<{ asset: MediaAsset; jobId: string }[]>('POST', '/api/media/link', { paths }),
+  relink: (id: string, path: string) => req<MediaAsset>('POST', `/api/media/${id}/relink`, { path }),
+  storage: () => req<StorageReport>('GET', '/api/storage'),
+  storageSettings: (s: Partial<StorageSettings>) => req<StorageSettings>('PUT', '/api/storage/settings', s),
+  clearCache: () => req<{ freed: number }>('POST', '/api/storage/clear-cache'),
+  deleteExport: (name: string) => req<{ freed: number }>('DELETE', `/api/exports/${encodeURIComponent(name)}`),
+  shrink: (ids: string[]) => req<{ jobId: string }>('POST', '/api/storage/shrink', { ids }),
+  moveMedia: (ids: string[], folder: string) => req<{ jobId: string }>('POST', '/api/storage/move', { ids, folder }),
 }
 
 export async function waitJob<T>(id: string, onProgress?: (p: number, msg: string) => void): Promise<T> {

@@ -1,6 +1,8 @@
-import type { AudioSettings, EffectKind, MediaAsset, MulticamGroup, Position, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
+import { useState } from 'react'
+import type { AudioSettings, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
 import type { SfxInfo } from '../api'
 import { findItem } from '../timeline'
+import { SYNC_METHODS } from './MediaBin'
 
 interface Props {
   timeline: Timeline
@@ -11,6 +13,7 @@ interface Props {
   onChange: (fn: (d: Timeline) => void, commit?: boolean) => void
   onUpdateMulticam: (id: string, patch: Partial<MulticamGroup>) => void
   onMatchColors: (id: string, ref: number) => void
+  onResync: (id: string, method: SyncMethod, thorough: boolean) => void
 }
 
 const DEFAULT_AUDIO: AudioSettings = { channels: 'stereo', gainDb: 0, normalize: false, denoise: false, voice: false }
@@ -47,11 +50,58 @@ function AudioPanel({ timeline, onChange }: { timeline: Timeline; onChange: Prop
 }
 
 /** Multicam sound source, wide shot and color matching. */
-function MulticamPanel({ g, media, onUpdate, onMatch }: { g: MulticamGroup; media: MediaAsset[]; onUpdate: Props['onUpdateMulticam']; onMatch: Props['onMatchColors'] }) {
+/** Sync method, re-sync and per-angle nudging. */
+function SyncPanel({ g, onUpdate, onResync }: { g: MulticamGroup; onUpdate: Props['onUpdateMulticam']; onResync: Props['onResync'] }) {
+  const [method, setMethod] = useState<SyncMethod>(g.syncMethod ?? 'audio')
+  const [thorough, setThorough] = useState(false)
+  const nudge = (i: number, by: number) => {
+    const angles = g.angles.map((a, k) => (k === i ? { ...a, offset: Math.round((a.offset + by) * 10000) / 10000 } : a))
+    onUpdate(g.id, { angles })
+  }
+  const setOffset = (i: number, v: number) => Number.isFinite(v) && nudge(i, v - g.angles[i].offset)
+  return (
+    <div className="sync-panel">
+      <div className="field">
+        <span>Sync by</span>
+        <div className="row">
+          <select value={method} onChange={(e) => setMethod(e.target.value as SyncMethod)}>
+            {SYNC_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+          <button className="small" onClick={() => onResync(g.id, method, thorough)} title={SYNC_METHODS.find((m) => m.id === method)?.hint}>Re-sync</button>
+        </div>
+        {method === 'audio' && <label className="check"><input type="checkbox" checked={thorough} onChange={(e) => setThorough(e.target.checked)} /> Thorough (up to 2 hours of audio)</label>}
+      </div>
+      <div className="angle-offsets">
+        {g.angles.map((a, i) => {
+          const c = g.syncConfidence[i] ?? 0
+          return (
+            <div key={i} className="angle-row">
+              <span className="angle-name" title={`Sync confidence ${Math.round(c * 100)}%`}>
+                <i className={'dot ' + (c >= 0.7 ? 'good' : c >= 0.4 ? 'ok' : 'bad')} />{a.label}<em>{Math.round(c * 100)}%</em>
+              </span>
+              <div className="angle-ctl">
+                <button className="tiny" onClick={() => nudge(i, -1)} title="1 second earlier">−1s</button>
+                <button className="tiny" onClick={() => nudge(i, -1 / 30)} title="1 frame earlier">−1f</button>
+                <input type="number" step={0.001} value={a.offset.toFixed(3)} onChange={(e) => setOffset(i, Number(e.target.value))} title="Where this angle starts in the group (seconds)" />
+                <button className="tiny" onClick={() => nudge(i, 1 / 30)} title="1 frame later">+1f</button>
+                <button className="tiny" onClick={() => nudge(i, 1)} title="1 second later">+1s</button>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      {!!g.syncNotes?.length && <ul className="sync-notes">{g.syncNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+      <p className="hint">Green dot: locked in. Yellow or red: check that angle and nudge it, or try another sync method.</p>
+    </div>
+  )
+}
+
+function MulticamPanel({ g, media, onUpdate, onMatch, onResync }: { g: MulticamGroup; media: MediaAsset[]; onUpdate: Props['onUpdateMulticam']; onMatch: Props['onMatchColors']; onResync: Props['onResync'] }) {
   const isCam = (i: number) => media.find((m) => m.id === g.angles[i]?.assetId)?.hasVideo !== false
   const main = typeof g.mainAudio === 'number' ? g.mainAudio : -1
   return (
     <div className="mc-panel">
+      <SyncPanel key={g.id} g={g} onUpdate={onUpdate} onResync={onResync} />
       <label className="field">
         <span>Sound from</span>
         <select value={main} onChange={(e) => { const v = Number(e.target.value); onUpdate(g.id, { mainAudio: v < 0 ? null : v }) }}>
@@ -101,7 +151,7 @@ function Slider({ label, value, min, max, step, onChange }: { label: string; val
   )
 }
 
-export function Inspector({ timeline, selected, multicams, sfx, media, onChange, onUpdateMulticam, onMatchColors }: Props) {
+export function Inspector({ timeline, selected, multicams, sfx, media, onChange, onUpdateMulticam, onMatchColors, onResync }: Props) {
   const item = selected.length === 1 ? findItem(timeline, selected[0]) : undefined
   const edit = (fn: (it: TimelineItem) => void) =>
     onChange((d) => { const it = findItem(d, item!.id); if (it) fn(it) })
@@ -165,7 +215,7 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
               </div>
             </label>
           )}
-          {item.multicamId && (() => { const g = multicams.find((x) => x.id === item.multicamId); return g ? <MulticamPanel g={g} media={media} onUpdate={onUpdateMulticam} onMatch={onMatchColors} /> : null })()}
+          {item.multicamId && (() => { const g = multicams.find((x) => x.id === item.multicamId); return g ? <MulticamPanel g={g} media={media} onUpdate={onUpdateMulticam} onMatch={onMatchColors} onResync={onResync} /> : null })()}
           <AudioPanel timeline={timeline} onChange={onChange} />
         </>
       )}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipItem, Timeline, TimelineItem, Track } from '../../../shared/types'
 import { duration, fmt, ripple, splitAt, type Sources } from '../timeline'
 import { moveInV1 } from '../edit'
+import { Icon } from './Icon'
 
 export type Tool = 'select' | 'blade'
 
@@ -75,6 +76,16 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
   }, [timeline.tracks.length])
   const total = Math.max(30, duration(timeline) + 10)
   const width = total * pps
+  // zoom range: from "whole edit fits with room to spare" (even a 3-hour podcast) up to frame level
+  const fitPps = () => ((scrollRef.current?.clientWidth ?? 1000) - HEADER_W - 40) / Math.max(1, duration(timeline))
+  const minPps = Math.max(0.01, Math.min(2, fitPps() * 0.5))
+  const MAX_PPS = 300
+  const clampPps = (p: number) => Math.max(minPps, Math.min(MAX_PPS, p))
+  const clampRef = useRef(clampPps)
+  clampRef.current = clampPps
+  // slider is logarithmic so the far-out end is as usable as the close-up end
+  const toSlider = (p: number) => Math.round((Math.log(p / minPps) / Math.log(MAX_PPS / minPps)) * 1000)
+  const fromSlider = (v: number) => minPps * Math.pow(MAX_PPS / minPps, v / 1000)
 
   const rows = useMemo(() => {
     const vids = timeline.tracks.filter((t) => t.kind === 'video').sort((a, b) => Number(b.id.slice(1)) - Number(a.id.slice(1)))
@@ -100,7 +111,7 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
   }
 
   // zoom: Ctrl + wheel, + / -, Shift+Z to fit
-  const fit = () => { const el = scrollRef.current; if (el) setPps(Math.max(2, Math.min(200, (el.clientWidth - HEADER_W - 40) / Math.max(1, duration(timeline))))) }
+  const fit = () => setPps(clampPps(fitPps()))
   const fitRef = useRef(fit)
   fitRef.current = fit
   useEffect(() => {
@@ -109,13 +120,13 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
     const wheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
-      setPps((p) => Math.max(2, Math.min(200, p * (e.deltaY < 0 ? 1.15 : 1 / 1.15))))
+      setPps((p) => clampRef.current(p * (e.deltaY < 0 ? 1.15 : 1 / 1.15)))
     }
     const key = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if ((e.key === '=' || e.key === '+') && !e.ctrlKey && !e.metaKey) setPps((p) => Math.min(200, p * 1.25))
-      else if (e.key === '-' && !e.ctrlKey && !e.metaKey) setPps((p) => Math.max(2, p / 1.25))
+      if ((e.key === '=' || e.key === '+') && !e.ctrlKey && !e.metaKey) setPps((p) => clampRef.current(p * 1.25))
+      else if (e.key === '-' && !e.ctrlKey && !e.metaKey) setPps((p) => clampRef.current(p / 1.25))
       else if (e.key === 'Z' && e.shiftKey && !e.ctrlKey && !e.metaKey) fitRef.current()
     }
     el.addEventListener('wheel', wheel, { passive: false })
@@ -273,7 +284,7 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
   }, [insertAt, v1])
 
   const ticks = []
-  const step = pps > 80 ? 1 : pps > 30 ? 2 : pps > 12 ? 5 : 10
+  const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find((x) => x * pps >= 70) ?? 3600
   for (let s = 0; s <= total; s += step) ticks.push(s)
 
   return (
@@ -282,24 +293,26 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
         <span className="timecode">{fmt(playhead)}</span>
         <div className="tl-tools">
           <div className="seg small tool-seg">
-            <button className={tool === 'select' ? 'on' : ''} title="Select tool (V): click to select, drag on empty space to box-select, drag clips to move or reorder" onClick={() => onTool('select')}>↖</button>
-            <button className={tool === 'blade' ? 'on' : ''} title="Blade tool (B): click a clip to cut it there" onClick={() => onTool('blade')}>✂</button>
+            <button className={tool === 'select' ? 'on' : ''} title="Select tool (V): click to select, drag on empty space to box-select, drag clips to move or reorder" onClick={() => onTool('select')}><Icon name="select" /></button>
+            <button className={tool === 'blade' ? 'on' : ''} title="Blade tool (B): click a clip to cut it there" onClick={() => onTool('blade')}><Icon name="blade" /></button>
           </div>
-          <button className="ghost" title="Split at playhead (S)" onClick={() => onCommand('split')}>Split</button>
-          <button className="ghost" title="Copy (Ctrl+C)" disabled={!selected.length} onClick={() => onCommand('copy')}>Copy</button>
-          <button className="ghost" title="Cut (X or Ctrl+X)" disabled={!selected.length} onClick={() => onCommand('cut')}>Cut</button>
-          <button className="ghost" title="Paste at the playhead (Ctrl+V)" disabled={!canPaste} onClick={() => onCommand('paste')}>Paste</button>
-          <button className="ghost" title="Duplicate (Ctrl+D)" disabled={!selected.length} onClick={() => onCommand('duplicate')}>Duplicate</button>
-          <button className="ghost" title="Delete (Del). Shift+Del closes the gap" disabled={!selected.length} onClick={() => onCommand('delete')}>Delete</button>
-          <button className="ghost" title="Close the empty space between items" onClick={() => onCommand('close-gaps')}>Close gaps</button>
-          <button className={`ghost ${snap ? 'on' : ''}`} title="Snapping (N): items stick to the playhead and other edges" onClick={() => onSnap(!snap)}>🧲 Snap</button>
-          <button className="ghost" title="Add a video track" onClick={() => onChange((d) => { const n = d.tracks.filter((t) => t.kind === 'video').length + 1; d.tracks.push({ id: `V${n}`, kind: 'video', muted: false, hidden: false, items: [] }) })}>+ V</button>
-          <button className="ghost" title="Add an audio track" onClick={() => onChange((d) => { const n = d.tracks.filter((t) => t.kind === 'audio').length + 1; d.tracks.push({ id: `A${n}`, kind: 'audio', muted: false, hidden: false, items: [] }) })}>+ A</button>
+          <span className="tl-sep" />
+          <button className="ghost tbtn" title="Split at playhead (S)" onClick={() => onCommand('split')}><Icon name="split" /><span>Split</span></button>
+          <button className="ghost tbtn" title="Cut (X or Ctrl+X)" disabled={!selected.length} onClick={() => onCommand('cut')}><Icon name="cut" /><span>Cut</span></button>
+          <button className="ghost tbtn" title="Copy (Ctrl+C)" disabled={!selected.length} onClick={() => onCommand('copy')}><Icon name="copy" /><span>Copy</span></button>
+          <button className="ghost tbtn" title="Paste at the playhead (Ctrl+V)" disabled={!canPaste} onClick={() => onCommand('paste')}><Icon name="paste" /><span>Paste</span></button>
+          <button className="ghost tbtn" title="Duplicate (Ctrl+D)" disabled={!selected.length} onClick={() => onCommand('duplicate')}><Icon name="duplicate" /><span>Duplicate</span></button>
+          <button className="ghost tbtn" title="Delete (Del). Shift+Del closes the gap" disabled={!selected.length} onClick={() => onCommand('delete')}><Icon name="trash" /><span>Delete</span></button>
+          <span className="tl-sep" />
+          <button className="ghost tbtn" title="Close the empty space between items" onClick={() => onCommand('close-gaps')}><Icon name="gaps" /><span>Close gaps</span></button>
+          <button className={`ghost tbtn ${snap ? 'on' : ''}`} title="Snapping (N): items stick to the playhead and other edges" onClick={() => onSnap(!snap)}><Icon name="magnet" /><span>Snap</span></button>
+          <button className="ghost tbtn" title="Add a video track" onClick={() => onChange((d) => { const n = d.tracks.filter((t) => t.kind === 'video').length + 1; d.tracks.push({ id: `V${n}`, kind: 'video', muted: false, hidden: false, items: [] }) })}><Icon name="add-video" /><span>Track</span></button>
+          <button className="ghost tbtn" title="Add an audio track" onClick={() => onChange((d) => { const n = d.tracks.filter((t) => t.kind === 'audio').length + 1; d.tracks.push({ id: `A${n}`, kind: 'audio', muted: false, hidden: false, items: [] }) })}><Icon name="add-audio" /><span>Audio</span></button>
         </div>
-        <button className="ghost small" title="Fit the whole edit (Shift+Z)" onClick={fit}>Fit</button>
+        <button className="ghost tbtn" title="Fit the whole edit (Shift+Z)" onClick={fit}><Icon name="fit" /><span>Fit</span></button>
         <label className="zoom">
           <span>Zoom</span>
-          <input type="range" min={6} max={200} value={pps} onChange={(e) => setPps(Number(e.target.value))} />
+          <input type="range" min={0} max={1000} value={toSlider(pps)} onChange={(e) => setPps(fromSlider(Number(e.target.value)))} />
         </label>
       </div>
       <div className="tl-scroll" ref={scrollRef}>

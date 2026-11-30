@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type {
-  Job, Learnings, MediaAsset, MulticamGroup, Preset, ScheduledPost, SocialAccount, Timeline,
+  Job, Learnings, MediaAsset, MulticamGroup, Preset, ScheduledPost, SocialAccount, StorageSettings, Timeline,
 } from "../../shared/types.ts";
 
 export const DATA_DIR = path.resolve(process.env.STYLECUT_DATA ?? path.join(process.cwd(), "data"));
@@ -24,10 +24,11 @@ export interface DB {
   accounts: SocialAccount[];
   posts: ScheduledPost[];
   learnings: Learnings;
+  storage: StorageSettings;
 }
 
 const DB_FILE = path.join(DATA_DIR, "db.json");
-const empty: DB = { media: [], presets: [], multicams: [], timeline: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 } };
+const empty: DB = { media: [], presets: [], multicams: [], timeline: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 }, storage: { clearCacheAfterExport: true, linkByDefault: true } };
 
 export const db: DB = fs.existsSync(DB_FILE)
   ? { ...empty, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }
@@ -55,7 +56,7 @@ export function fileFromUrl(url: string): string {
 export const urlFor = (file: string) => "/files/" + path.relative(DATA_DIR, file).split(path.sep).map(encodeURIComponent).join("/");
 
 export function assetPath(a: MediaAsset) {
-  return fileFromUrl(a.url);
+  return a.srcPath ?? fileFromUrl(a.url);
 }
 
 // ---- jobs ----
