@@ -4,7 +4,7 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, MediaAsset, PlanParams, Preset, Region, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
+import type { Aspect, MediaAsset, Transcript, PlanParams, Preset, Region, ScheduledPost, SocialAccount, Timeline } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveSource } from "./engine.ts";
@@ -16,6 +16,8 @@ import { ensureSfx } from "./sfx.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
 import { DATA_DIR, db, DIRS, assetPath, getJob, id, save, startJob, urlFor } from "./store.ts";
 import { learnStyle } from "./style.ts";
+import { seedBuiltins } from "./builtins.ts";
+import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
 
 const app = express();
@@ -42,6 +44,7 @@ if (!hasFfmpeg) {
 }
 const sfxLib = hasFfmpeg ? await ensureSfx().catch((e: Error) => { console.error("Sound effects unavailable:", e.message); return []; }) : [];
 if (!db.timeline) { db.timeline = emptyTimeline(); save(); }
+seedBuiltins();
 const ctx = () => ({ media: db.media, multicams: db.multicams });
 
 const wrap = (fn: (req: express.Request, res: express.Response) => Promise<unknown> | unknown) =>
@@ -56,7 +59,7 @@ const wrap = (fn: (req: express.Request, res: express.Response) => Promise<unkno
 app.get("/api/state", (_req, res) => {
   res.json({
     media: db.media, presets: db.presets, multicams: db.multicams, timeline: db.timeline,
-    accounts: db.accounts, posts: db.posts, sfx: sfxLib,
+    accounts: db.accounts, posts: db.posts, sfx: sfxLib, learnings: learnings(),
     capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
   });
 });
@@ -196,7 +199,12 @@ app.post("/api/references", upload.single("file"), wrap((req, res) => {
     }
     const info = await probe(file);
     const analysis = await analyze(file, info.duration, info.hasAudio, (p, m) => update(0.25 + p * 0.6, m));
-    const learned = await learnStyle(file, analysis, info.width, info.height, meta, update);
+    let transcript: Transcript | undefined;
+    if (transcriptionEnabled() && info.hasAudio) {
+      update(0.86, "Transcribing what's said");
+      transcript = await transcribe(file).catch((e: Error) => { console.warn("reference transcript:", e.message); return undefined; });
+    }
+    const learned = await learnStyle(file, analysis, info.width, info.height, meta, update, { transcript, memory: learnings().memory });
     const pid = id("preset");
     const thumbFile = path.join(DIRS.thumbs, `${pid}.jpg`);
     await thumbnail(file, thumbFile, Math.min(2, info.duration / 3));
@@ -209,10 +217,13 @@ app.post("/api/references", upload.single("file"), wrap((req, res) => {
       thumb: urlFor(thumbFile),
       profile: learned.profile,
       analyzedWithAI: learned.usedAI,
+      breakdown: learned.breakdown,
       createdAt: Date.now(),
     };
     db.presets.push(preset);
     save();
+    update(0.97, "Adding it to what I've learned");
+    await learnFromReference(preset).catch((e: Error) => console.warn("learn:", e.message));
     // keep only the analysis, not the reference file
     if (process.env.STYLECUT_KEEP_REFS !== "1") fs.rmSync(file, { force: true });
     return preset;
@@ -301,7 +312,7 @@ app.post("/api/prompt", wrap((req, res) => {
     }
     u(0.1, aiEnabled() ? "Claude is planning the edit" : "Applying rules");
     const result = await runPrompt(
-      { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame },
+      { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame, memory: learnings().memory },
       ctx(),
     );
     db.timeline = result.timeline;
@@ -344,9 +355,13 @@ app.post("/api/autoedit", wrap((req, res) => {
     buildCaptionCues(tl, ctx());
     if (params.captions.style !== "none" && !tl.captionCues?.length) explanation.push(transcriptionEnabled() ? "Captions turn on once the clips finish transcribing." : "Captions need transcription (ELEVENLABS_API_KEY).");
     let result = { timeline: tl, explanation, usedAI: false };
-    if (body.prompt?.trim()) {
-      u(0.6, aiEnabled() ? "Claude is adding your extras" : "Adding your extras");
-      const extra = await runPrompt({ prompt: body.prompt, timeline: tl, presets: db.presets, selectedItemIds: [], playhead: 0, history: body.history ?? [] }, ctx());
+    // Pacing, format and color are already applied above; only run the recipe steps that add things (text, sounds, effects).
+    const adds = /text|title|counter|ding|whoosh|pop sound|boom|riser|flash|sweep|glow|spotlight|shake|#\d|step \d|badge/i;
+    const recipe = (preset?.breakdown?.recipe ?? []).filter((r) => adds.test(r));
+    const extras = [body.prompt?.trim() ?? "", ...recipe].filter(Boolean).join(". Also: ");
+    if (extras) {
+      u(0.6, aiEnabled() ? "Claude is adding text, sounds and effects" : "Adding text, sounds and effects");
+      const extra = await runPrompt({ prompt: extras, timeline: tl, presets: [], selectedItemIds: [], playhead: 0, history: body.history ?? [], memory: learnings().memory }, ctx());
       result = { timeline: extra.timeline, explanation: [...explanation, ...extra.explanation], usedAI: extra.usedAI };
     }
     db.timeline = result.timeline;
@@ -386,6 +401,21 @@ app.post("/api/clips", wrap((req, res) => {
 }));
 
 // ---------- export ----------
+app.post("/api/learn/approve", wrap(async (req, res) => {
+  const body = req.body as { timeline?: Timeline; prompts?: string[]; title?: string };
+  const tl = body.timeline ?? db.timeline;
+  if (!tl) throw new Error("Nothing to learn from yet");
+  const L = await learnFromApproved(tl, body.prompts ?? [], body.title?.trim() || `Edit ${learnings().approvedCount + 1}`);
+  res.json(L);
+}));
+app.put("/api/learn/memory", wrap((req, res) => {
+  const memory = (req.body as { memory?: string[] }).memory;
+  if (!Array.isArray(memory)) throw new Error("memory must be a list");
+  learnings().memory = memory.map(String).filter((m) => m.trim()).slice(0, 30);
+  save();
+  res.json(learnings());
+}));
+
 app.post("/api/export", wrap((req, res) => {
   const { timeline, height, range } = req.body as { timeline?: Timeline; height?: number; range?: [number, number] };
   const tl = timeline ?? db.timeline!;

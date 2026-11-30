@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Preset } from '../../../shared/types'
 import { api, isVideoFile, isVideoLink, waitJob } from '../api'
+import { Breakdown } from './Breakdown'
 
 interface Props {
   presets: Preset[]
@@ -61,7 +62,8 @@ export function StylePanel({ presets, aiOn, copiedId, incoming, onApply, onCopy,
     setFresh(null)
   }
 
-  const sorted = [...presets].filter((p) => p.id !== fresh?.id).sort((a, b) => b.createdAt - a.createdAt)
+  const sorted = [...presets].filter((p) => p.id !== fresh?.id && p.source.kind !== 'builtin').sort((a, b) => b.createdAt - a.createdAt)
+  const trending = presets.filter((p) => p.source.kind === 'builtin')
 
   return (
     <div className="style-panel">
@@ -98,6 +100,7 @@ export function StylePanel({ presets, aiOn, copiedId, incoming, onApply, onCopy,
               <p className="sc-summary">{fresh.profile.summary}</p>
             </div>
           </div>
+          {fresh.breakdown && <details className="sc-details"><summary>What it does &amp; why</summary><Breakdown b={fresh.breakdown} compact /></details>}
           <div className="sc-actions">
             <button className="primary" onClick={() => onAutoEdit(fresh.id)} title="Build the whole edit from your footage in this style">⚡ Auto edit with it</button>
             <button onClick={() => onApply(fresh.id)} title="Apply to the current timeline">Apply</button>
@@ -136,6 +139,17 @@ export function StylePanel({ presets, aiOn, copiedId, incoming, onApply, onCopy,
         </div>
       ))}
       {!sorted.length && !fresh && <p className="hint">Learned styles show up here. Fine-tune them on the Styles page.</p>}
+      <h4 className="sp-title">Trending styles</h4>
+      {trending.map((p) => (
+        <div key={p.id} className={`style-card ${copiedId === p.id ? 'copied' : ''}`} title={p.breakdown?.why}>
+          <div className="sc-top"><div><strong>{p.name}</strong><span className="muted">{p.profile.aspect} · {p.profile.avgShotLength}s/cut</span></div></div>
+          <div className="sc-actions">
+            <button className="small" onClick={() => onAutoEdit(p.id)}>⚡ Auto edit</button>
+            <button className="small" onClick={() => onApply(p.id)}>Apply</button>
+            <button className="small ghost" onClick={() => onCopy(p.id)}>{copiedId === p.id ? 'Copied ✓' : 'Copy'}</button>
+          </div>
+        </div>
+      ))}
     </div>
   )
 }

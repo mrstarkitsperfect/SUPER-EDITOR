@@ -1,5 +1,5 @@
 import type {
-  ClipSuggestion, EditResult, Job, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, Timeline,
+  ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, Timeline,
 } from '../../shared/types'
 
 export interface SfxInfo { id: string; label: string; duration: number; url: string }
@@ -12,6 +12,7 @@ export interface AppState {
   accounts: SocialAccount[]
   posts: ScheduledPost[]
   sfx: SfxInfo[]
+  learnings: Learnings
   capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
 }
 
@@ -64,6 +65,8 @@ export const api = {
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
   prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
   autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
+  setMemory: (memory: string[]) => req<Learnings>('PUT', '/api/learn/memory', { memory }),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
   exportVideo: (timeline: Timeline, height = 1080) => req<{ jobId: string }>('POST', '/api/export', { timeline, height }),
   exports: () => req<{ name: string; url: string }[]>('GET', '/api/exports'),

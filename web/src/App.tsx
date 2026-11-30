@@ -42,6 +42,7 @@ export default function App() {
   const [incomingRef, setIncomingRef] = useState<{ url?: string; file?: File; n: number } | null>(null)
   const [autoOpen, setAutoOpen] = useState<{ presetId?: string } | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
+  const [approved, setApproved] = useState<string | null>(null)
   const readyPosts = useRef<Set<string> | null>(null)
 
   const notify = useCallback((msg: string, kind: Toast['kind'] = 'info') => {
@@ -361,6 +362,16 @@ export default function App() {
           <button className="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)">↶</button>
           <button className="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)">↷</button>
           {exported && <a className="button ghost" href={exported.url} download={exported.name}>Download</a>}
+          {exported && (
+            <button className="ghost" title="I like this edit: learn from it" disabled={approved === exported.url} onClick={async () => {
+              try {
+                const L = await api.approve(tl, history.map((h) => h.prompt), exported.name.replace(/\.[^.]+$/, ''))
+                setApproved(exported.url)
+                await refresh()
+                notify(`Learned from this edit (${L.approvedCount} approved so far). "My style" preset updated.`, 'ok')
+              } catch (e) { notify((e as Error).message, 'error') }
+            }}>{approved === exported.url ? 'Learned ✓' : '👍 Approve'}</button>
+          )}
           <button className="primary" onClick={doExport} disabled={!!exporting || !duration(tl)}>{exporting ?? 'Export'}</button>
         </div>
       </header>
@@ -450,7 +461,7 @@ export default function App() {
         </main>
       )}
       {tab === 'clips' && <ClipsPage media={state.media} aiOn={state.capabilities.ai} onOpen={openClip} notify={notify} />}
-      {tab === 'styles' && <StylesPage presets={state.presets} aiOn={state.capabilities.ai} onChanged={refresh} onApply={applyPreset} notify={notify} />}
+      {tab === 'styles' && <StylesPage presets={state.presets} learnings={state.learnings} aiOn={state.capabilities.ai} onChanged={refresh} onApply={applyPreset} notify={notify} />}
       {tab === 'schedule' && (
         <SchedulePage
           accounts={state.accounts}
