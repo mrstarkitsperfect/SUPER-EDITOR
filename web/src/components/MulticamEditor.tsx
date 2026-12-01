@@ -137,21 +137,22 @@ export function MulticamEditor({ group: saved, media, onApply, onUpdate, onResyn
   const cols = gridCols(g.angles.length), rows = Math.ceil(g.angles.length / cols)
   const fixes = useMemo(() => files.flatMap((f) => { const x = fixFor(g, f.assetId); return x ? [[f.assetId, x] as [string, NonNullable<typeof x>]] : [] }), [files, g])
 
-  // color panel target: the selected file's camera, or just that file
-  const cAngle = selected?.angle
-  const cGrade: ColorGrade = selected ? (colorFor === 'file' ? g.fileGrade?.[selected.assetId] : g.angles[selected.angle]?.grade) ?? NEUTRAL_GRADE : NEUTRAL_GRADE
+  // color panel target: the selected file (or the main camera's first file), its whole camera or just that file
+  const ctarget = selected && isCam(selected.asset) ? selected : files.find((f) => f.angle === main && isCam(f.asset)) ?? files.find((f) => isCam(f.asset))
+  const cAngle = ctarget?.angle
+  const cGrade: ColorGrade = ctarget ? (colorFor === 'file' ? g.fileGrade?.[ctarget.assetId] : g.angles[ctarget.angle]?.grade) ?? NEUTRAL_GRADE : NEUTRAL_GRADE
   const setGrade = (grade: ColorGrade) => {
-    if (!selected) return
-    setLive(colorFor === 'file' ? { assetId: selected.assetId, grade } : { angle: selected.angle, grade })
+    if (!ctarget) return
+    setLive(colorFor === 'file' ? { assetId: ctarget.assetId, grade } : { angle: ctarget.angle, grade })
   }
   const saveGrade = (grade: ColorGrade) => {
-    if (!selected) return
+    if (!ctarget) return
     const clean = isNeutral(grade) ? undefined : grade
     if (colorFor === 'file') {
       const fg = { ...saved.fileGrade }
-      if (clean) fg[selected.assetId] = clean; else delete fg[selected.assetId]
+      if (clean) fg[ctarget.assetId] = clean; else delete fg[ctarget.assetId]
       onUpdate({ fileGrade: fg })
-    } else onUpdate({ angles: saved.angles.map((a, i) => (i === selected.angle ? { ...a, grade: clean } : a)) })
+    } else onUpdate({ angles: saved.angles.map((a, i) => (i === ctarget.angle ? { ...a, grade: clean } : a)) })
     setLive(null)
   }
   const copyToAll = () => {
@@ -268,6 +269,40 @@ export function MulticamEditor({ group: saved, media, onApply, onUpdate, onResyn
           </div>
         </div>
 
+        {ctarget && (
+          <div className="mce-color">
+            <div className="row between">
+              <label className="row"><strong>Color</strong>
+                <select value={ctarget.assetId} onChange={(e) => { setSel(e.target.value); setLive(null) }} title="Which camera or file to color">
+                  {files.filter((f) => isCam(f.asset)).map((f) => <option key={f.assetId} value={f.assetId}>{g.angles[f.angle]?.label} · {f.asset?.name}</option>)}
+                </select>
+              </label>
+              <div className="seg">
+                <button className={colorFor === 'camera' ? 'on' : ''} onClick={() => { setColorFor('camera'); setLive(null) }}>{g.angles[ctarget.angle]?.label} (all its files)</button>
+                <button className={colorFor === 'file' ? 'on' : ''} onClick={() => { setColorFor('file'); setLive(null) }}>Only {ctarget.asset?.name}</button>
+              </div>
+            </div>
+            <div className="mce-sliders">
+              {SLIDERS.map((s) => (
+                <label key={s.k} className="mce-slider" onDoubleClick={() => saveGrade({ ...cGrade, [s.k]: NEUTRAL_GRADE[s.k] })} title="Double-click to reset">
+                  <span>{s.label}</span>
+                  <input type="range" min={s.min} max={s.max} step={s.step} value={cGrade[s.k]}
+                    onChange={(e) => setGrade({ ...cGrade, [s.k]: Number(e.target.value) })}
+                    onPointerUp={() => saveGrade(cGrade)} onKeyUp={() => saveGrade(cGrade)} />
+                  <em>{s.show(cGrade[s.k])}</em>
+                </label>
+              ))}
+            </div>
+            <div className="row wrap">
+              <button className="small ghost" onPointerDown={() => setCompare(true)} onPointerUp={() => setCompare(false)} onPointerLeave={() => setCompare(false)} title="Hold to see the original">Hold to compare</button>
+              <button className="small ghost" disabled={isNeutral(cGrade)} onClick={() => saveGrade(NEUTRAL_GRADE)}>Reset</button>
+              {colorFor === 'camera' && <button className="small ghost" disabled={isNeutral(cGrade)} onClick={copyToAll}>Copy to all cameras</button>}
+              <button className="small ghost" onClick={() => onMatch(ctarget.angle)} title="Measure every camera and match its colors to this one (your adjustments stay on top)">Auto-match other cameras to this one</button>
+              {g.angles[ctarget.angle]?.color && <span className="muted">Auto-matched{g.colorRef === ctarget.angle ? ' (reference)' : ''}</span>}
+            </div>
+          </div>
+        )}
+
         <div className="mce-ruler" ref={rulerRef} style={{ marginLeft: 150 }} onPointerDown={scrub}>
           {ticks.map((x) => <span key={x} style={{ left: pct(x) }}>{fmt(x, false)}</span>)}
           <i className="mce-ph" style={{ left: pct(t) }} />
@@ -324,36 +359,6 @@ export function MulticamEditor({ group: saved, media, onApply, onUpdate, onResyn
             <button className="small ghost" onClick={() => { if (window.confirm(`Take ${selected.asset?.name} out of this multicam? The file stays in your media bin.`)) { void edit([{ op: 'remove', assetId: selected.assetId }], 'Removing'); setSel(null) } }}>Remove from multicam</button>
           </div>
         ) : <p className="hint">Click a file to nudge it, move it to another camera, color it, or take it out. Drag a file sideways to slide it in time. Click a number to make that the main camera.</p>}
-
-        {selected && isCam(selected.asset) && (
-          <div className="mce-color">
-            <div className="row between">
-              <strong>Color</strong>
-              <div className="seg">
-                <button className={colorFor === 'camera' ? 'on' : ''} onClick={() => { setColorFor('camera'); setLive(null) }}>{g.angles[selected.angle]?.label} (all its files)</button>
-                <button className={colorFor === 'file' ? 'on' : ''} onClick={() => { setColorFor('file'); setLive(null) }}>Only {selected.asset?.name}</button>
-              </div>
-            </div>
-            <div className="mce-sliders">
-              {SLIDERS.map((s) => (
-                <label key={s.k} className="mce-slider" onDoubleClick={() => saveGrade({ ...cGrade, [s.k]: NEUTRAL_GRADE[s.k] })} title="Double-click to reset">
-                  <span>{s.label}</span>
-                  <input type="range" min={s.min} max={s.max} step={s.step} value={cGrade[s.k]}
-                    onChange={(e) => setGrade({ ...cGrade, [s.k]: Number(e.target.value) })}
-                    onPointerUp={() => saveGrade(cGrade)} onKeyUp={() => saveGrade(cGrade)} />
-                  <em>{s.show(cGrade[s.k])}</em>
-                </label>
-              ))}
-            </div>
-            <div className="row wrap">
-              <button className="small ghost" onPointerDown={() => setCompare(true)} onPointerUp={() => setCompare(false)} onPointerLeave={() => setCompare(false)} title="Hold to see the original">Hold to compare</button>
-              <button className="small ghost" disabled={isNeutral(cGrade)} onClick={() => saveGrade(NEUTRAL_GRADE)}>Reset</button>
-              {colorFor === 'camera' && <button className="small ghost" disabled={isNeutral(cGrade)} onClick={copyToAll}>Copy to all cameras</button>}
-              <button className="small ghost" onClick={() => onMatch(selected.angle)} title="Measure every camera and match its colors to this one (your adjustments stay on top)">Auto-match other cameras to this one</button>
-              {g.angles[selected.angle]?.color && <span className="muted">Auto-matched{g.colorRef === selected.angle ? ' (reference)' : ''}</span>}
-            </div>
-          </div>
-        )}
 
         {adding && (
           <div className="mce-add">
