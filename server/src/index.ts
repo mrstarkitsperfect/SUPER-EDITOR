@@ -18,6 +18,7 @@ import { ensureSfx } from "./sfx.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
 import { DATA_DIR, db, DIRS, assetPath, getJob, id, listJobs, save, startJob, urlFor } from "./store.ts";
 import { learnStyle } from "./style.ts";
+import { DEFAULT_DNA } from "./editor.ts";
 import { seedBuiltins } from "./builtins.ts";
 import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
@@ -587,6 +588,20 @@ app.post("/api/prompt", wrap((req, res) => {
   res.json({ jobId: job.id });
 }));
 
+/** No style picked: cut the way the user has been cutting (learned from approved edits), else like a careful human editor. */
+function defaultParams(): PlanParams {
+  const mine = db.presets.find((p) => p.source.kind === "learned")?.profile.dna;
+  const dna = mine ?? DEFAULT_DNA;
+  const shot = dna.shotLengths.reduce((s, x) => s + x, 0) / Math.max(1, dna.shotLengths.length);
+  return {
+    targetShotLength: Math.round(shot * 10) / 10,
+    silenceTrim: { enabled: true, minSilence: 0.45, padding: Math.round(((dna.padBefore + dna.padAfter) / 2) * 100) / 100 },
+    punchIns: { enabled: dna.zoomShare > 0.06, scale: dna.zoomScale, everyNShots: Math.max(1, Math.round(1 / Math.max(0.1, dna.zoomShare))) },
+    color: { brightness: 0, contrast: 1.05, saturation: 1.1, warmth: 0.1 }, aspect: "16:9", captions: { style: "none", position: "bottom" },
+    transition: "hard-cut", maxDuration: null, multicamAutoSwitch: true, ...(mine ? { dna: mine } : {}),
+  };
+}
+
 /**
  * One-click edit: lays all chosen footage on V1 (multicam groups instead of their angles),
  * then applies a saved style or a clean default, optional captions, format and length cap.
@@ -612,7 +627,7 @@ app.post("/api/autoedit", wrap((req, res) => {
     u(0.4, preset ? `Applying "${preset.name}"` : "Tightening the cut");
     const params: PlanParams = preset
       ? profileToParams(preset.profile)
-      : { targetShotLength: 4, silenceTrim: { enabled: true, minSilence: 0.45, padding: 0.08 }, punchIns: { enabled: true, scale: 1.15, everyNShots: 3 }, color: { brightness: 0, contrast: 1.05, saturation: 1.1, warmth: 0.1 }, aspect: "16:9", captions: { style: "none", position: "bottom" }, transition: "hard-cut", maxDuration: null, multicamAutoSwitch: true };
+      : defaultParams();
     if (body.aspect) params.aspect = body.aspect;
     if (body.captions === true && params.captions.style === "none") params.captions = { style: "bold-pop", position: params.aspect === "9:16" ? "center" : "bottom" };
     if (body.captions === false) params.captions = { ...params.captions, style: "none" };

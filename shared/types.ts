@@ -84,6 +84,44 @@ export interface StyleProfile {
   notes: string[];
   /** "podcast" = full-length conversation edit (see PlanParams.mode). */
   mode?: "standard" | "podcast";
+  /** The editor's decisions, measured cut by cut (from a reference video or the user's own edits). */
+  dna?: EditDNA;
+}
+
+/**
+ * How an editor actually cuts, measured from their work: where cuts land relative to speech,
+ * how much breath is left around a cut, how jump cuts are hidden, how zooms are used, and the pace.
+ */
+export interface EditDNA {
+  /** Where this was learned from, and from how many cuts. */
+  source: "reference" | "edits" | "mixed";
+  cuts: number;
+  /** Shot lengths in seconds (a sample of the real distribution, so pacing varies like a person's). */
+  shotLengths: number[];
+  /** Average shot length in the first 5 seconds (the hook), if it differs. */
+  hookShotLength?: number;
+  /** Share of cuts that land between words rather than mid-word (0..1). */
+  cutOnPause: number;
+  /** Seconds of air kept after the last word before a cut. */
+  padBefore: number;
+  /** Seconds of air kept before the first word after a cut. */
+  padAfter: number;
+  /** Share of cuts that stay on the same shot (jump cuts, punch-ins) rather than changing shot. */
+  jumpCutShare: number;
+  /** Share of cuts that change the zoom (punch in or out). */
+  zoomShare: number;
+  /** Typical punch-in scale. */
+  zoomScale: number;
+  /** Zooms go in then back out (alternating), the classic way to hide jump cuts. */
+  zoomAlternate: boolean;
+  /** Share of cuts that land on an audio hit or beat. */
+  beatSync: number;
+  /** Share of the video with someone talking (decides talk-led or picture-led cutting). */
+  speechShare: number;
+  /** Filler words (um, uh) are cut out. */
+  fillersCut?: boolean;
+  /** Plain-English notes on what was measured ("cuts land 0.08s after the last word"). */
+  notes?: string[];
 }
 
 /** What a reference edit did and why, plus a recipe to recreate it on new footage. */
@@ -107,7 +145,7 @@ export interface StyleBreakdown {
 export interface Learnings {
   /** Short rules ("Cut every ~1.5s in shorts", "Always ding on numbered tips"). Fed to Claude on every edit. */
   memory: string[];
-  examples: { at: number; kind: "reference" | "approved"; title: string; stats: Record<string, number | string>; prompts?: string[] }[];
+  examples: { at: number; kind: "reference" | "approved"; title: string; stats: Record<string, number | string>; prompts?: string[]; dna?: EditDNA }[];
   approvedCount: number;
 }
 
@@ -316,6 +354,8 @@ export interface Timeline {
   captionCues?: { start: number; end: number; text: string }[];
   appliedPresetId?: string;
   audio?: AudioSettings;
+  /** How the auto edit cut V1, measured right after it ran. Compared with the approved timeline to learn the user's corrections. */
+  autoCut?: EditDNA;
 }
 
 /** Parameters the planner feeds the deterministic edit engine. */
@@ -336,6 +376,8 @@ export interface PlanParams {
    * at the very start and end, and cuts cameras to whoever is talking.
    */
   mode?: "standard" | "podcast";
+  /** Learned cutting decisions. Without it, sensible human defaults are used. */
+  dna?: EditDNA;
 }
 
 export interface EditResult {

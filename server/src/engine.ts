@@ -1,8 +1,9 @@
 // Deterministic edit engine: everything the AI decides is expressed as parameters
 // or operations that this module applies to the timeline.
-import { clipAt, flatClips, groupWords, isVideo, mainAngleOf } from "./angles.ts";
+import { angleClips, clipAt, flatClips, groupWords, isVideo, mainAngleOf } from "./angles.ts";
+import { DEFAULT_DNA, audioHits, dnaFromTimeline, flowCut, sourceSilences, sourceWords, speakerAngle } from "./editor.ts";
 import type {
-  Analysis, ClipItem, MediaAsset, MulticamGroup, PlanParams, Range, StyleProfile,
+  Analysis, ClipItem, EditDNA, MediaAsset, MulticamGroup, PlanParams, Range, StyleProfile,
   Timeline, TimelineItem, Track, Transcript,
 } from "../../shared/types.ts";
 import { podcastEdit, type PodcastBounds } from "./podcast.ts";
@@ -121,17 +122,6 @@ export function sourceDuration(clip: Pick<ClipItem, "assetId" | "multicamId">, c
   return ctx.multicams.find((m) => m.id === clip.multicamId)?.duration ?? 0;
 }
 
-/** Analysis to use for a clip's source (for multicam: the master angle, shifted to group time). */
-function sourceAnalysis(clip: ClipItem, ctx: Ctx): { analysis?: Analysis; shift: number } {
-  if (clip.assetId) return { analysis: ctx.media.find((m) => m.id === clip.assetId)?.analysis, shift: 0 };
-  const g = ctx.multicams.find((m) => m.id === clip.multicamId);
-  if (!g) return { shift: 0 };
-  // the sound source's first file (pauses and energy come from what you hear)
-  const ang = g.angles[typeof g.mainAudio === "number" && g.angles[g.mainAudio] ? g.mainAudio : mainAngleOf(g, ctx.media)] ?? g.angles[0];
-  const a = ctx.media.find((m) => m.id === ang.assetId);
-  return { analysis: a?.analysis, shift: ang.offset };
-}
-
 export function sourceTranscript(clip: ClipItem, ctx: Ctx): { transcript?: Transcript; shift: number } {
   if (clip.assetId) return { transcript: ctx.media.find((m) => m.id === clip.assetId)?.transcript, shift: 0 };
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
@@ -228,52 +218,74 @@ export function profileToParams(p: StyleProfile): PlanParams {
     maxDuration: null,
     multicamAutoSwitch: true,
     mode: p.mode ?? "standard",
+    ...(p.dna ? { dna: p.dna } : {}),
   };
 }
 
-function keepRanges(range: Range, silences: Range[], minSilence: number, padding: number): Range[] {
-  const out: Range[] = [];
-  let cursor = range.start;
-  for (const s of silences) {
-    if (s.end <= range.start || s.start >= range.end) continue;
-    if (s.end - s.start < minSilence) continue;
-    const cutA = Math.max(range.start, s.start + padding);
-    const cutB = Math.min(range.end, s.end - padding);
-    if (cutB - cutA < 0.15) continue;
-    if (cutA - cursor > 0.2) out.push({ start: cursor, end: cutA });
-    cursor = cutB;
+const meanOf = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+
+/** The learned cutting decisions, re-paced when the user (or Claude) asked for a different shot length. */
+export function pacedDNA(params: PlanParams): EditDNA {
+  const base = params.dna ?? DEFAULT_DNA;
+  const dna: EditDNA = { ...base, shotLengths: [...(base.shotLengths.length ? base.shotLengths : DEFAULT_DNA.shotLengths)] };
+  const target = params.targetShotLength;
+  // 0 = "keep the current pacing": only take out pauses, no extra cuts
+  if (!target || target <= 0) { if (!params.dna) { dna.shotLengths = [1e6]; dna.hookShotLength = undefined; } }
+  else {
+    const m = meanOf(dna.shotLengths);
+    if (m > 0 && Math.abs(m - target) / target > 0.15) {
+      const k = target / m;
+      dna.shotLengths = dna.shotLengths.map((x) => Math.max(0.4, x * k));
+      if (dna.hookShotLength) dna.hookShotLength = Math.max(0.4, dna.hookShotLength * k);
+    }
   }
-  if (range.end - cursor > 0.2) out.push({ start: cursor, end: range.end });
-  return out;
+  // the punch-in setting decides how often the frame changes
+  const every = params.punchIns.everyNShots;
+  if (params.punchIns.enabled && every > 0 && !params.dna) dna.zoomShare = 1 / every;
+  if (!params.punchIns.enabled) dna.zoomShare = 0;
+  return dna;
 }
 
-function splitEven(r: Range, target: number, cuts: number[]): Range[] {
-  const len = r.end - r.start;
-  if (target <= 0 || len < target * 1.6) return [r];
-  const n = Math.round(len / target);
-  const out: Range[] = [];
-  let a = r.start;
-  for (let i = 1; i < n; i++) {
-    let b = r.start + (len * i) / n;
-    // snap to a natural scene cut if one is close
-    const near = cuts.find((c) => Math.abs(c - b) < target * 0.25 && c > a + 0.5);
-    if (near) b = near;
-    out.push({ start: a, end: b });
-    a = b;
+/** What the cutter needs to know about one V1 clip's source, all in source time. */
+function sourceFacts(clip: ClipItem, ctx: Ctx) {
+  // files the sound comes from (and their offsets), and files the picture comes from
+  let sound: { a?: Analysis; off: number }[] = [], picture: { a?: Analysis; off: number }[] = [];
+  if (clip.assetId) { const a = ctx.media.find((m) => m.id === clip.assetId)?.analysis; sound = picture = [{ a, off: 0 }]; }
+  else {
+    const g = ctx.multicams.find((m) => m.id === clip.multicamId);
+    if (g) {
+      const of = (i: number) => angleClips(g.angles[i] ?? g.angles[0]).map((c) => ({ a: ctx.media.find((m) => m.id === c.assetId)?.analysis, off: c.offset }));
+      sound = of(typeof g.mainAudio === "number" && g.angles[g.mainAudio] ? g.mainAudio : mainAngleOf(g, ctx.media));
+      picture = of(clip.angle ?? mainAngleOf(g, ctx.media));
+    }
   }
-  out.push({ start: a, end: r.end });
-  return out;
+  const scenes = picture.flatMap((p) => (p.a?.scenes ?? []).map((t) => t + p.off)).sort((x, y) => x - y);
+  const hits = sound.flatMap((p) => audioHits(p.a?.envelope ?? []).map((t) => t + p.off)).sort((x, y) => x - y);
+  const all = sound.flatMap((p) => p.a?.envelope ?? []);
+  const avg = meanOf(all) || 1;
+  const energy = (r: Range) => {
+    let s = 0, n = 0;
+    for (const p of sound) {
+      const e = p.a?.envelope;
+      if (!e?.length) continue;
+      const a = Math.max(0, Math.floor((r.start - p.off) * 10)), b = Math.min(e.length, Math.ceil((r.end - p.off) * 10));
+      for (let i = a; i < b; i++) { s += e[i]; n++; }
+    }
+    return n ? s / n / avg : 1;
+  };
+  // the quietest 0.1s step between two times: where a breath is, so a cut there doesn't clip a word
+  const quietest = (a: number, b: number) => {
+    let best: number | null = null, low = Infinity;
+    for (let t = a; t <= b; t += 0.1) {
+      const e = energy({ start: t, end: t + 0.1 });
+      if (e < low) { low = e; best = t + 0.05; }
+    }
+    return best;
+  };
+  return { words: sourceWords(clip, ctx), silences: sourceSilences(clip, ctx), scenes, hits, energy, quietest };
 }
 
-function energyOf(analysis: Analysis | undefined, r: Range, shift: number) {
-  if (!analysis?.envelope.length) return 0.5;
-  const a = Math.max(0, Math.floor((r.start - shift) * 10));
-  const b = Math.min(analysis.envelope.length, Math.ceil((r.end - shift) * 10));
-  if (b <= a) return 0;
-  let s = 0;
-  for (let i = a; i < b; i++) s += analysis.envelope[i];
-  return s / (b - a);
-}
+const seedOf = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
 /** The next camera after `from` that is rolling at group time t (cycles through up to 9 cameras). */
 function nextCamera(g: MulticamGroup, from: number, t: number, ctx: Ctx) {
@@ -285,23 +297,6 @@ function nextCamera(g: MulticamGroup, from: number, t: number, ctx: Ctx) {
   return mainAngleOf(g, ctx.media);
 }
 
-/** Pick the angle whose own audio is loudest (relative to its average) during a range. */
-export function loudestAngle(g: MulticamGroup, r: Range, ctx: Ctx): number {
-  let best = mainAngleOf(g, ctx.media), bestScore = -1;
-  const mid = (r.start + r.end) / 2;
-  g.angles.forEach((ang, i) => {
-    if (!clipAt(ang, mid, ctx.media) || !isVideo(clipAt(ang, mid, ctx.media)!.asset)) return; // camera not rolling
-    const src = g.angles[ang.voiceFrom ?? i] ?? ang;
-    const at = clipAt(src, mid, ctx.media);
-    const a = at?.asset.analysis;
-    if (!a?.envelope.length) return;
-    const mean = a.envelope.reduce((x, y) => x + y, 0) / a.envelope.length || 1;
-    const score = energyOf(a, r, at!.clip.offset) / mean;
-    if (score > bestScore) { bestScore = score; best = i; }
-  });
-  return best;
-}
-
 export function applyStyle(tl: Timeline, params: PlanParams, ctx: Ctx, bounds?: PodcastBounds): string[] {
   if (params.mode === "podcast") {
     const notes = podcastEdit(tl, params, ctx, bounds);
@@ -309,54 +304,71 @@ export function applyStyle(tl: Timeline, params: PlanParams, ctx: Ctx, bounds?: 
     tl.color = { ...params.color };
     tl.captions = { ...params.captions };
     buildCaptionCues(tl, ctx);
+    tl.autoCut = dnaFromTimeline(tl, ctx) ?? undefined;
     return notes;
   }
   const notes: string[] = [];
   const v1 = mainTrack(tl);
   const before = v1.items.reduce((s, i) => s + i.duration, 0);
   const pieces: (ClipItem & { energy: number })[] = [];
-  let removedSilence = 0;
-  let shotIndex = 0;
+  const dna = pacedDNA(params);
+  let hadWords = false, removed = 0, zoomCuts = 0, switches = 0, between = 0, talkCuts = 0;
+  let outT = 0, lastZoom = 1;
 
   for (const it of v1.items) {
     if (it.type !== "clip") continue;
-    const { analysis, shift } = sourceAnalysis(it, ctx);
+    const f = sourceFacts(it, ctx);
+    if (f.words.length) hadWords = true;
     const range = { start: it.srcIn, end: it.srcIn + it.duration };
-    const silences = (analysis?.silences ?? []).map((s) => ({ start: s.start + shift, end: s.end + shift }));
-    const cuts = (analysis?.scenes ?? []).map((c) => c + shift);
-    const keeps = params.silenceTrim.enabled
-      ? keepRanges(range, silences, params.silenceTrim.minSilence, params.silenceTrim.padding)
-      : [range];
-    removedSilence += range.end - range.start - keeps.reduce((s, k) => s + k.end - k.start, 0);
+    const cut = flowCut({
+      range, words: f.words, silences: f.silences, scenes: f.scenes, hits: f.hits, dna,
+      trimPauses: params.silenceTrim.enabled, minPause: params.silenceTrim.minSilence,
+      punch: { enabled: params.punchIns.enabled, scale: params.punchIns.scale }, energy: f.energy, quietest: f.quietest,
+      seed: seedOf(`${it.assetId ?? it.multicamId}:${Math.round(it.srcIn * 10)}`), hookUntil: outT < 5 ? 5 - outT : undefined,
+    });
+    removed += range.end - range.start - cut.reduce((s, p) => s + p.duration, 0);
     const g = it.multicamId ? ctx.multicams.find((m) => m.id === it.multicamId) : undefined;
-    let lastAngle = it.angle ?? 0;
-    for (const k of keeps) {
-      for (const r of splitEven(k, params.targetShotLength, cuts)) {
-        const piece: ClipItem & { energy: number } = {
-          ...it,
-          id: id("it"),
-          srcIn: round(r.start),
-          duration: round(r.end - r.start),
-          zoom: 1,
-          energy: energyOf(analysis, r, shift),
-        };
-        if (g && g.angles.length > 1) {
-          if (params.multicamAutoSwitch) {
-            piece.angle = loudestAngle(g, r, ctx);
-            // avoid staying on one angle for too many shots in a row
-            if (piece.angle === lastAngle && shotIndex % 4 === 3) piece.angle = nextCamera(g, lastAngle, (r.start + r.end) / 2, ctx);
-          } else {
-            piece.angle = nextCamera(g, shotIndex === 0 ? -1 : lastAngle, (r.start + r.end) / 2, ctx);
-          }
-          lastAngle = piece.angle;
+    let angle = it.angle ?? (g ? mainAngleOf(g, ctx.media) : 0), held = Infinity;
+    const rolling = (i: number, t: number) => { const at = g && clipAt(g.angles[i], t, ctx.media); return !!at && isVideo(at.asset); };
+    for (const p of cut) {
+      const r = { start: p.srcIn, end: p.srcIn + p.duration };
+      const piece: ClipItem & { energy: number } = { ...it, id: id("it"), srcIn: p.srcIn, duration: p.duration, zoom: p.zoom, energy: f.energy(r) };
+      if (g && g.angles.length > 1) {
+        const mid = (r.start + r.end) / 2;
+        let want = params.multicamAutoSwitch ? speakerAngle(g, r, ctx.media) : nextCamera(g, angle, mid, ctx);
+        // hold a camera long enough not to flicker, unless it stopped rolling
+        if (want !== angle && held < 1.5 && rolling(angle, mid)) want = angle;
+        // a removed pause on the same camera: cut to another angle (the wide if there is one) instead of jumping
+        if (p.jump && want === angle && p.zoom === lastZoom) {
+          const alt = typeof g.wideAngle === "number" && g.wideAngle !== angle && rolling(g.wideAngle, mid) ? g.wideAngle : nextCamera(g, angle, mid, ctx);
+          if (alt !== angle) { want = alt; piece.zoom = 1; }
         }
-        if (params.punchIns.enabled && params.punchIns.everyNShots > 0 && shotIndex % params.punchIns.everyNShots === params.punchIns.everyNShots - 1) {
-          piece.zoom = params.punchIns.scale;
+        // a split in continuous speech on the same speaker: every other time, show it from another camera instead of zooming
+        else if (!p.jump && want === angle && p.zoom !== lastZoom && held >= 1.5 && (seedOf(`${p.srcIn}`) & 1)) {
+          const alt = typeof g.wideAngle === "number" && g.wideAngle !== angle && rolling(g.wideAngle, mid) ? g.wideAngle : nextCamera(g, angle, mid, ctx);
+          if (alt !== angle) want = alt;
         }
-        piece.transitionIn = shotIndex === 0 ? undefined : params.transition;
-        pieces.push(piece);
-        shotIndex++;
+        if (!rolling(want, mid)) want = nextCamera(g, want - 1, mid, ctx);
+        if (want !== angle) { switches++; held = 0; piece.zoom = 1; }
+        angle = want;
+        held += p.duration;
+        piece.angle = angle;
       }
+      lastZoom = piece.zoom;
+      outT += p.duration;
+      const prev = pieces[pieces.length - 1];
+      // a split on continuous footage with the same camera and framing is invisible: keep it one shot
+      if (prev && !p.jump && (prev.assetId ?? prev.multicamId) === (piece.assetId ?? piece.multicamId) && Math.abs(prev.srcIn + prev.duration - piece.srcIn) < 0.002 && prev.zoom === piece.zoom && prev.angle === piece.angle) {
+        prev.duration = round(prev.duration + piece.duration);
+        prev.energy = (prev.energy + piece.energy) / 2;
+        continue;
+      }
+      if (prev) {
+        if (piece.zoom !== prev.zoom) zoomCuts++;
+        if (f.words.length) { talkCuts++; if (!f.words.some((x) => p.srcIn > x.start + 0.01 && p.srcIn < x.end - 0.01)) between++; }
+      }
+      piece.transitionIn = prev ? params.transition : undefined;
+      pieces.push(piece);
     }
   }
 
@@ -384,16 +396,20 @@ export function applyStyle(tl: Timeline, params: PlanParams, ctx: Ctx, bounds?: 
   tl.color = { ...params.color };
   tl.captions = { ...params.captions };
   buildCaptionCues(tl, ctx);
+  tl.autoCut = dnaFromTimeline(tl, ctx) ?? undefined;
 
   const after = v1.items.reduce((s, i) => s + i.duration, 0);
-  if (params.silenceTrim.enabled) notes.push(`Removed ${removedSilence.toFixed(1)}s of pauses longer than ${params.silenceTrim.minSilence}s.`);
-  notes.push(`Cut into ${v1.items.length} shots averaging ${(after / Math.max(1, v1.items.length)).toFixed(1)}s (was ${before.toFixed(1)}s total, now ${after.toFixed(1)}s).`);
-  if (params.punchIns.enabled) notes.push(`Punch-in zoom (${params.punchIns.scale}x) on every ${params.punchIns.everyNShots === 1 ? "" : ordinal(params.punchIns.everyNShots) + " "}shot.`);
+  const n = v1.items.length;
+  if (params.silenceTrim.enabled && removed > 0.05) notes.push(`Took out ${removed.toFixed(1)}s of pauses${hadWords && dna.fillersCut !== false ? " and filler words" : ""}, keeping ${Math.round(dna.padBefore * 1000)} ms of air after a line and ${Math.round(dna.padAfter * 1000)} ms before the next.`);
+  notes.push(`Cut into ${n} shots averaging ${(after / Math.max(1, n)).toFixed(1)}s, with the length varying shot to shot (was ${before.toFixed(1)}s total, now ${after.toFixed(1)}s).`);
+  if (talkCuts) notes.push(`${between} of ${talkCuts} cuts land between words, preferring the ends of sentences, so the conversation flows.`);
+  if (zoomCuts) notes.push(`${zoomCuts} punch-in${zoomCuts === 1 ? "" : "s"} (${params.punchIns.scale}x)${dna.zoomAlternate ? ", going in and back out to hide the jump cuts" : ""}.`);
+  if (switches) notes.push(`Switched cameras ${switches} times, following who is talking and changing angle where a pause was cut.`);
+  if (params.dna) notes.push(`Cutting decisions learned from ${params.dna.source === "edits" ? "your own edits" : params.dna.source === "reference" ? "the reference video" : "your references and edits"} (${params.dna.cuts} cuts studied).`);
   notes.push(`Aspect ${params.aspect}, captions: ${params.captions.style}.`);
   return notes;
 }
 
-const ordinal = (n: number) => (n === 2 ? "2nd" : n === 3 ? "3rd" : `${n}th`);
 
 /** Split the item under `time` on a track. */
 export function splitAt(tl: Timeline, trackId: string, time: number) {
