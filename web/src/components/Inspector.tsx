@@ -105,7 +105,7 @@ function SyncPanel({ g, onResync, onEdit }: { g: MulticamGroup; onResync: Props[
           )
         })}
       </div>
-      <button className="small block" onClick={onEdit}>Edit cameras and files…</button>
+      <button className="small block" onClick={onEdit}>Edit cameras, files and color…</button>
       {!!g.syncNotes?.length && <ul className="sync-notes">{g.syncNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
     </div>
   )
@@ -130,7 +130,7 @@ function MulticamPanel({ g, media, onUpdate, onMatch, onResync, onEdit }: { g: M
           {g.angles.map((a, i) => <option key={i} value={i}>{a.label}{isCam(i) ? '' : ' (audio only)'} for the whole edit</option>)}
         </select>
       </label>
-      {!!g.audioScores?.length && <p className="hint">Measured best: <strong>{g.angles[g.audioScores[0].angle]?.label}</strong> ({g.audioScores[0].note}). Compare all sources in "Edit cameras and files".</p>}
+      {!!g.audioScores?.length && <p className="hint">Measured best: <strong>{g.angles[g.audioScores[0].angle]?.label}</strong> ({g.audioScores[0].note}). Compare all sources in "Edit cameras, files and color".</p>}
       <p className="hint">Pick the camera or recorder with the cleanest sound. Using one source stops the audio jumping at every camera cut.</p>
       <label className="field">
         <span>Wide shot</span>
