@@ -1,7 +1,7 @@
 import { AudioMeter, masterBus } from './AudioMeter'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
-import { clipFit, speedOf } from '../../../shared/frame'
+import { UNDER_NAME, clipFit, speedOf, textEdges } from '../../../shared/frame'
 import type { SfxInfo } from '../api'
 import { aspectRatio, captionCues, counterText, duration, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
 
@@ -81,14 +81,14 @@ function setRoute(r: Route, a: AudioSettings | undefined, gain: number) {
   r.gain.gain.value = gain * Math.pow(10, (a?.gainDb ?? 0) / 20) * (squeeze ? 1.5 : 1)
 }
 
-function placement(p: Position): React.CSSProperties {
+function placement(p: Position, ratio: number): React.CSSProperties {
   const [v, h] = p === 'center' ? ['center', 'center'] : p.split('-')
-  const s: React.CSSProperties = { position: 'absolute' }
+  const s: React.CSSProperties = { position: 'absolute' }, edge = textEdges(ratio)
   if (h === 'left') s.left = '6%'
   else if (h === 'right') s.right = '6%'
   else { s.left = 0; s.right = 0; s.maxWidth = '100%'; s.padding = '0 6%'; s.textAlign = 'center' }
-  if (v === 'top') s.top = '7%'
-  else if (v === 'bottom') s.bottom = '10%'
+  if (v === 'top') s.top = `${edge.top * 100}%`
+  else if (v === 'bottom') s.bottom = `${(1 - edge.bottom) * 100}%`
   else { s.top = '50%' }
   return s
 }
@@ -106,11 +106,11 @@ function TextOverlay({ it, t, frameH, frameW }: { it: TextItem; t: number; frame
   if (it.animOut === 'fade') opacity *= 1 - pout
   if (it.animOut === 'pop') { scale *= 1 - 0.7 * pout; opacity *= 1 - pout }
   if (it.animOut === 'slide-left') tx -= easeOut(pout) * frameW
-  const base = placement(it.position)
+  const base = placement(it.position, frameW / Math.max(1, frameH))
   const centerY = base.top === '50%' ? ' translateY(-50%)' : ''
   return (
     <div
-      className="overlay-text"
+      className={it.note ? 'overlay-text overlay-note' : 'overlay-text'}
       style={{
         ...base,
         fontSize: (frameH * it.size) / 100,
@@ -126,6 +126,8 @@ function TextOverlay({ it, t, frameH, frameW }: { it: TextItem; t: number; frame
           <small>{it.text.replace('{n}', '').trim()}</small>
           <span>{counterText({ ...it, text: '{n}' }, t)}</span>
         </span>
+      ) : it.layout === 'name' && it.text.includes('\n') ? (
+        <>{it.text.split('\n')[0]}<div style={{ fontSize: `${UNDER_NAME}em`, fontWeight: 600 }}>{it.text.split('\n').slice(1).join('\n')}</div></>
       ) : counterText(it, t)}
     </div>
   )
@@ -411,7 +413,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
         )}
         <RegionLayer regions={regions} drawing={drawing} onRegions={onRegions} />
         {cue && (
-          <div className={`caption caption-${timeline.captions.style} caption-${timeline.captions.position}`} style={{ fontSize: frame.h * (timeline.captions.style === 'subtle' ? 0.042 : 0.065) }}>
+          <div className={`caption caption-${timeline.captions.style} caption-${timeline.captions.position}`} style={{ fontSize: timeline.captions.style === 'subtle' ? Math.min(frame.h * 0.042, frame.w * 0.055) : Math.min(frame.h * 0.065, frame.w * 0.105) }}>
             {timeline.captions.style === 'subtle' ? cue.text : cue.text.toUpperCase()}
           </div>
         )}

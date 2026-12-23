@@ -13,6 +13,18 @@ export function learnings(): Learnings {
   return db.learnings;
 }
 
+/** Everything the editor should follow on every edit: what the user told it first, then what it picked up. */
+export const rules = (): string[] => [...(learnings().told ?? []), ...learnings().memory];
+
+/** Keeps something the user wants from now on. Returns the ones that are new. */
+export function remember(said: string[]): string[] {
+  const L = learnings(), plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const have = new Set((L.told ?? []).map(plain));
+  const fresh = said.map((t) => t.trim().slice(0, 300)).filter((t) => t && !have.has(plain(t)));
+  if (fresh.length) { L.told = [...fresh, ...(L.told ?? [])].slice(0, 40); save(); }
+  return fresh;
+}
+
 /** Measurable facts about a finished edit. */
 export function editStats(tl: Timeline): Record<string, number | string> {
   const items = tl.tracks.flatMap((t) => t.items);

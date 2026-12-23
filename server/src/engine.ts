@@ -7,7 +7,7 @@ import type {
   Timeline, TimelineItem, Track, Transcript,
 } from "../../shared/types.ts";
 import { podcastEdit, type PodcastBounds } from "./podcast.ts";
-import { skipInto, speedOf } from "../../shared/frame.ts";
+import { footageAspect, skipInto, speedOf } from "../../shared/frame.ts";
 import { id } from "./store.ts";
 
 export interface Ctx {
@@ -205,6 +205,8 @@ export function appendSource(tl: Timeline, src: { assetId?: string; multicamId?:
   const cams = g ? flatClips(g).filter((c) => isVideo(ctx.media.find((m) => m.id === c.assetId))) : [];
   const lead = cams.length ? Math.max(0, Math.min(...cams.map((c) => c.offset))) : 0;
   if (dur - lead <= 0) return;
+  // the first clip sets the shape of the video, unless a shape was already picked
+  if (!v1.items.length && tl.aspect === "16:9") tl.aspect = footageAspect(asset ? [asset] : cams.flatMap((c) => ctx.media.find((m) => m.id === c.assetId) ?? [])) ?? tl.aspect;
   v1.items.push({
     id: id("it"), type: "clip", start: round(start), duration: round(dur - lead), srcIn: round(lead), zoom: 1, volume: 1,
     ...(src.assetId ? { assetId: src.assetId } : { multicamId: src.multicamId, angle: mainOf(src.multicamId, ctx) }),

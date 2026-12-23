@@ -8,14 +8,18 @@ import {
   applyStyle, buildCaptionCues, ensureTrack, mainTrack, profileToParams, timelineDuration, timelineWords,
   type Ctx, DEFAULT_COLOR,
 } from "./engine.ts";
-import { sfxDuration, sfxIds, soundGuide } from "./sfx.ts";
+import { HAND_OPS, cutRange, handEdit, type HandEdit, removeItems } from "./handedits.ts";
+import { remember } from "./learn.ts";
+import { SOUNDTRACKS, sfxDuration, sfxIds, soundGuide } from "./sfx.ts";
+import { speedOf } from "../../shared/frame.ts";
+import { timeMap } from "../../shared/overlays.ts";
 import { id } from "./store.ts";
 
 const POSITIONS = ["top-left", "top-center", "top-right", "center-left", "center", "center-right", "bottom-left", "bottom-center", "bottom-right"] as const;
 const ANIMS = ["none", "fade", "drop-down", "slide-up", "pop", "slide-left"] as const;
 
 const Op = z.object({
-  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "add_effect", "remove_items", "set_aspect", "set_captions", "set_audio"]),
+  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "add_effect", "remove_items", "set_aspect", "set_captions", "set_audio", ...HAND_OPS]),
   // apply_style
   presetId: z.string().nullable().describe("apply_style: preset to start from, or null for the timeline's current settings"),
   targetShotLength: z.number().nullable(),
@@ -60,15 +64,60 @@ const Op = z.object({
   // add_sfx
   sound: z.string().nullable(),
   volume: z.number().nullable().describe("0..2, 1 = normal, 1.6+ = louder"),
+  // hand edits
+  itemId: z.string().nullable().describe("The item this changes, by id"),
+  otherId: z.string().nullable().describe("move_item, insert_clip: the shot to put it next to. swap_items: the other one"),
+  before: z.boolean().nullable().describe("With otherId: true = in front of it, false = after it"),
+  end: z.number().nullable().describe("trim, cut_range, add_music: timeline seconds where it stops"),
+  source: z.string().nullable().describe("insert_clip, replace_clip: id of the file from the footage list. add_music: id of a song file or a built-in track"),
+  srcIn: z.number().nullable().describe("Seconds into the file to start from"),
+  srcOut: z.number().nullable().describe("insert_clip: seconds into the file to stop at"),
+  speed: z.number().nullable().describe("1 = normal, 0.5 = half speed slow motion, 2 = double speed"),
+  zoom: z.number().nullable().describe("1 = whole picture, 1.2 = a bit closer"),
+  fit: z.enum(["fill", "blur"]).nullable().describe("How a wide shot sits in a tall frame: fill = cropped, blur = all of it over a blurred copy"),
+  fadeIn: z.number().nullable(),
+  fadeOut: z.number().nullable(),
   // remove_items
   itemIds: z.array(z.string()).nullable(),
 });
 type OpT = z.infer<typeof Op>;
 
+/**
+ * What Claude answers with. The API allows at most 16 fields that can be null in one schema (Claude 5.5 and earlier)
+ * and an operation has far more, so each operation lists only the fields it uses, as name and JSON value, and is checked here.
+ */
+const FIELDS = Object.keys(Op.shape).filter((k) => k !== "op") as [string, ...string[]];
 const Plan = z.object({
-  ops: z.array(Op),
+  ops: z.array(z.object({
+    op: Op.shape.op,
+    fields: z.array(z.object({ name: z.enum(FIELDS), value: z.string().describe('The value as JSON: 2.5, true, "text in quotes", ["a","b"], {"x":0.1,"y":0.2}') })).describe("Only the fields this operation uses"),
+  })),
   explanation: z.array(z.string()).describe("One short line per change, written to the user"),
+  remember: z.array(z.string()).describe("Rules to follow in every later edit, only when the user says so (always, never, from now on, I told you, I hate it when…) or corrects the same kind of thing again. One short sentence each. Usually empty."),
+  cannot: z.string().describe("If some part of the request can't be done with these operations: say which part, and the closest thing you did instead. Otherwise empty."),
 });
+
+/** The fields and what goes in them, for the instructions. */
+const fieldGuide = FIELDS.map((k) => {
+  const s = z.toJSONSchema(Op.shape[k as keyof typeof Op.shape]) as { description?: string; anyOf?: Record<string, unknown>[] };
+  const kind = JSON.stringify(s.anyOf?.find((x) => x.type !== "null") ?? s, (key, v) => (key === "additionalProperties" || key === "required" || key === "$schema" || key === "description" ? undefined : v));
+  return `${k}: ${kind}${s.description ? ` ${s.description}` : ""}`;
+}).join("\n");
+
+const NO_FIELDS = Object.fromEntries(FIELDS.map((k) => [k, null]));
+/** Puts an operation together from its fields. One with a value of the wrong kind loses only that field. */
+function readOp(raw: z.infer<typeof Plan>["ops"][number]): OpT {
+  const op: Record<string, unknown> = { ...NO_FIELDS, op: raw.op };
+  for (const f of raw.fields) {
+    let v: unknown;
+    try { v = JSON.parse(f.value); } catch { v = f.value; } // plain words without quotes
+    const ok = Op.shape[f.name as keyof typeof Op.shape]?.safeParse(v);
+    if (ok?.success) op[f.name] = ok.data;
+    else if (Op.shape[f.name as keyof typeof Op.shape]?.safeParse(String(f.value)).success) op[f.name] = f.value; // a title like 2026
+    else console.warn(`plan: ${raw.op}.${f.name} = ${f.value} ignored`);
+  }
+  return op as OpT;
+}
 
 export interface PromptInput {
   prompt: string;
@@ -92,11 +141,12 @@ export async function runPrompt(input: PromptInput, ctx: Ctx): Promise<EditResul
   if (aiEnabled()) {
     try {
       const plan = await planWithClaude(input, tl, ctx);
-      const notes = applyOps(tl, plan.ops, input, ctx);
-      return { timeline: tl, explanation: [...plan.explanation, ...notes], usedAI: true };
+      const notes = await applyOps(tl, plan.ops.map(readOp), input, ctx);
+      const kept = remember(plan.remember);
+      return { timeline: tl, explanation: [...plan.explanation, ...notes, ...(plan.cannot ? [plan.cannot] : []), ...kept.map((k) => `I'll remember this from now on: ${k}`)], usedAI: true };
     } catch (e) {
       console.warn("Claude planning failed, falling back:", (e as Error).message);
-      const r = heuristic(input, tl, ctx);
+      const r = await heuristic(input, structuredClone(input.timeline), ctx);
       r.explanation.unshift(`AI planner unavailable (${(e as Error).message}); used the built-in rules.`);
       return r;
     }
@@ -118,7 +168,12 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
         id: i.id, type: i.type, start: i.start, duration: i.duration,
         ...(i.type === "text" ? { text: i.text } : {}),
         ...(i.type === "sfx" ? { sound: i.sound } : {}),
-        ...(i.type === "clip" ? { source: i.assetId ? ctx.media.find((m) => m.id === i.assetId)?.name : `multicam angle ${i.angle}` } : {}),
+        ...(i.type === "audio" ? { song: ctx.media.find((m) => m.id === i.assetId)?.name, volume: i.volume } : {}),
+        ...(i.type === "clip" ? {
+          source: i.assetId ? ctx.media.find((m) => m.id === i.assetId)?.name : `multicam angle ${i.angle}`, srcIn: i.srcIn,
+          ...(i.assetId && t.id === "V1" ? { shows: ctx.media.find((m) => m.id === i.assetId)?.story?.summary?.slice(0, 120) } : {}),
+          ...(speedOf(i) !== 1 ? { speed: speedOf(i) } : {}), ...(i.zoom !== 1 ? { zoom: i.zoom } : {}), ...(i.volume !== 1 ? { volume: i.volume } : {}),
+        } : {}),
       })),
     })),
     selectedItemIds: input.selectedItemIds,
@@ -127,6 +182,11 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
       .filter((g) => tl.tracks[0]?.items.some((i) => i.type === "clip" && i.multicamId === g.id))
       .map((g) => ({ name: g.name, mainAudio: g.mainAudio ?? "follows camera", angles: g.angles.map((a, i) => ({ index: i, label: a.label, audioOnly: ctx.media.find((m) => m.id === a.assetId)?.hasVideo === false })) })),
   };
+  // what could be put in: every file, with what is known about it
+  const footage = ctx.media.filter((m) => !m.builtIn).slice(0, 400).map((m) => ({
+    id: m.id, name: m.name, seconds: Math.round(m.duration * 10) / 10, kind: m.photo ? "photo" : m.hasVideo === false ? "sound" : m.story?.kind ?? "video",
+    ...(m.story ? { shows: m.story.summary.slice(0, 140), people: m.story.people, moments: m.story.moments.slice(0, 3) } : {}),
+  }));
   const presets = input.presets.map((p) => ({ id: p.id, name: p.name, videoType: p.videoType, creator: p.creator, summary: p.profile.summary, recipe: p.breakdown?.recipe?.slice(0, 8), retentionTactics: p.breakdown?.retentionTactics?.slice(0, 6) }));
   const selectedClips = tl.tracks.flatMap((t) => t.items.filter((i) => input.selectedItemIds.includes(i.id)).map((i) => ({ track: t.id, id: i.id, type: i.type, start: i.start, end: i.start + i.duration })));
   const transcript = words.length
@@ -139,7 +199,7 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
 
 Tracks: V1 is the main cut (source clips). V2+ draw on top (text, counters, flashes). A1 holds the clip audio; A2+ hold sound effects. Put new items on the track the user names; otherwise text on V2, flashes on V3, sfx on A2.
 
-Operations (fill only the fields an op uses; every other field null):
+Operations (list only the fields an op uses):
 - apply_style: re-cut V1 using a preset (presetId) and/or overrides (targetShotLength seconds between cuts, silenceTrim, punchIns, color, aspect, captionStyle/captionPosition, maxDuration, multicamAutoSwitch). Use it for pacing, "make it punchy", "remove pauses", "tighten", "in the style of <preset>", "under 60 seconds".
 - add_text: animated text overlay. animIn/animOut: drop-down, slide-up, pop, fade, slide-left, none. Counters: text contains {n} and counter {from,to,easing}.
 - add_flash: full-frame flash (default white, ~0.25s).
@@ -149,8 +209,21 @@ ${soundGuide}
 - add_effect: visual effect on V2+ (default V4). effect: light-sweep (a shine passing across each region), glow (pulsing outline around regions), spotlight (darken everything outside the regions), shake (camera shake, no regions needed). Locate the objects the user names in the attached frame and give their boxes as regions (normalized 0..1, x,y = top-left corner, generous padding), in the order requested ("starting from the bottom" = sort bottom to top). sequential=true when they say "one by one".
 - remove_items: delete items by id.
 - set_aspect / set_captions.
+- Hand edits, for anything about particular shots. They work on every item, and titles, sounds and music follow their shots by themselves, so never re-place those after moving a shot:
+  - split (start, itemId if not on V1), cut_range (start, end: takes that part out and closes the gap), trim (itemId, new start and/or end in timeline seconds; earlier or later than now shows more of the file), remove_items (a shot's titles and sounds go with it).
+  - move_item (itemId, then otherId + before, or start), swap_items (itemId, otherId), duplicate_item (itemId).
+  - insert_clip (source, srcIn, srcOut or duration, then otherId + before, or start), replace_clip (itemId, source, srcIn): pick the file from the footage list by what it shows.
+  - set_clip (itemId; speed, zoom, volume, fit, fadeIn, fadeOut, color): slow motion, closer, quieter, muted (volume 0), fades, or a look for one shot. Also volume and fades of a sound or music item.
+  - edit_text (itemId; text, position, size, textColor, animIn, animOut, start, duration): change words or a look that is already there instead of adding a second text.
+  - add_music (source, start, end, volume 0..2 where 0.5 is a bed under talking). Built-in tracks: ${SOUNDTRACKS.map((s) => `${s.id} (${s.about})`).join("; ")}. The user's own songs are in the footage list as kind "sound".
+
+People often talk to the editor instead of typing: requests can ramble, repeat, correct themselves or name things loosely ("the part where they come up the stairs", "that first family"). Work out what they want done, do all of it, in one go, and don't ask back. Find shots by what they show, by what is said in them, and by what is selected or under the playhead. If they describe a result ("this drags", "I'm confused here", "make it funnier"), decide which edits get there, and make them. If they give a reason, fix the cause everywhere it occurs, not only the example.
+All times you give refer to the timeline as listed below, before any of your changes. Operations run in order.
 - set_audio: fix the main (dialogue) audio: audioChannels ("fill right with left" = left, "fill left with right" = right, mono, swap, stereo), gainDb, normalize, denoise, voice cleanup, and for multicam mainAudioAngle (which camera or recorder track supplies the sound; angles are listed in the timeline summary).
 - Full-length podcasts: use apply_style with podcast=true. It never cuts content from the middle; it trims only dead air at the start and end and times camera switches to the speaker.
+
+Fields, with the kind of value each takes:
+${fieldGuide}
 
 Text layout: use layout "stacked" for counters with a label (DAY 0 to 100 shows a small "DAY" above a big number).
 
@@ -177,6 +250,9 @@ ${input.presetId ? `The user picked preset ${input.presetId} in the preset menu.
 Timeline:
 ${JSON.stringify(summary)}
 
+Footage in the project:
+${JSON.stringify(footage)}
+
 Presets:
 ${JSON.stringify(presets)}
 
@@ -187,9 +263,19 @@ ${transcript}`,
   });
 }
 
-function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): string[] {
+async function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): Promise<string[]> {
   const notes: string[] = [];
-  for (const op of ops) {
+  // times in the plan are from before any of its changes: follow them to where those moments are now
+  const first = structuredClone(mainTrack(tl).items);
+  let restyled = false;
+  for (const raw of ops) {
+    const now = restyled ? null : timeMap(first, mainTrack(tl).items);
+    const op = now ? { ...raw, start: raw.start == null ? null : now(raw.start), end: raw.end == null ? null : now(raw.end) } : raw;
+    if ((HAND_OPS as readonly string[]).includes(op.op)) {
+      const wrong = await handEdit(tl, op as HandEdit, ctx);
+      if (wrong) notes.push(wrong);
+      continue;
+    }
     switch (op.op) {
       case "apply_style": {
         const preset = input.presets.find((p) => p.id === (op.presetId ?? input.presetId));
@@ -207,6 +293,7 @@ function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): strin
           mode: op.podcast === true ? "podcast" : op.podcast === false ? "standard" : base.mode,
         };
         notes.push(...applyStyle(tl, params, ctx));
+        restyled = true;
         if (preset) tl.appliedPresetId = preset.id;
         break;
       }
@@ -247,8 +334,7 @@ function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): strin
         break;
       }
       case "remove_items": {
-        const ids = new Set(op.itemIds ?? []);
-        for (const t of tl.tracks) t.items = t.items.filter((i) => !ids.has(i.id));
+        removeItems(tl, op.itemIds ?? (op.itemId ? [op.itemId] : []));
         break;
       }
       case "set_aspect":
@@ -267,6 +353,7 @@ function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx): strin
     }
   }
   for (const t of tl.tracks) t.items.sort((a, b) => a.start - b.start);
+  if (tl.captions.style !== "none") buildCaptionCues(tl, ctx);
   return notes;
 }
 
@@ -339,8 +426,80 @@ function audioFromPrompt(p: string): (Partial<AudioSettings> & { mainAudio?: num
 
 // ---------- rule-based fallback (no API key) ----------
 
-function heuristic(input: PromptInput, tl: Timeline, ctx: Ctx): EditResult {
+const SPOKEN: Record<string, number> = { half: 0.5, a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50 };
+/** "1:20", "80 seconds", "2 minutes", "a minute 20" as seconds. */
+function seconds(t: string): number | null {
+  const s = t.replace(/\b([a-z]+)\b/g, (w) => (w in SPOKEN ? String(SPOKEN[w]) : w));
+  const clock = s.match(/(\d+):(\d{2})/);
+  if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(?:m\b|min)/), sec = s.match(/(\d+(?:\.\d+)?)\s*(?:s\b|sec|$)/);
+  return m || sec ? (m ? Number(m[1]) * 60 : 0) + (sec ? Number(sec[1]) : 0) : null;
+}
+
+/** The everyday hand edits, understood without AI: what to do to the shot that is selected or under the playhead. */
+async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<string[] | null> {
+  const p = input.prompt.toLowerCase().replace(/[.!?]+$/, "").trim(), v1 = mainTrack(tl).items;
+  const rule = /^(?:please )?(?:remember|from now on|always|never)\b/.test(p);
+  if (rule) return remember([input.prompt.trim().replace(/^(?:please )?(?:remember(?: that| to)?|from now on),? /i, "")]).map((k) => `I'll remember this from now on: ${k}`).concat("It counts for the next edits.").slice(0, 2);
+  const k = Math.max(v1.findIndex((i) => input.selectedItemIds.includes(i.id)), v1.findIndex((i) => input.playhead >= i.start && input.playhead < i.start + i.duration && !input.selectedItemIds.length));
+  const it = v1[k], say = async (e: HandEdit, done: string) => [(await handEdit(tl, e, ctx)) ?? done];
+
+  const part = p.match(/(?:cut|take|remove|delete|lose|get rid of)(?: out)?(?: everything| the part| the bit| it)? (?:from|between) (.+?) (?:to|and|through|until) (.+?)(?: out)?$/);
+  if (part) {
+    const b = seconds(part[2]), a = seconds(part[1]) ?? (/start|beginning/.test(part[1]) ? 0 : null);
+    if (a != null && b != null && b > a) return [cutRange(tl, a, b) ? `Took out ${a} to ${b} seconds and closed the gap.` : "There is nothing between those two times."];
+  }
+  const ends = p.match(/^(?:cut|take|remove|trim|lose)(?: off)? the (first|last) (.+)$/);
+  if (ends && seconds(ends[2]) != null) {
+    const n = seconds(ends[2])!, all = v1.reduce((e, i) => Math.max(e, i.start + i.duration), 0);
+    return [cutRange(tl, ends[1] === "first" ? 0 : all - n, ends[1] === "first" ? n : all) ? `Took off the ${ends[1]} ${n} seconds.` : "There is nothing there."];
+  }
+  const music = p.match(/\b(?:add|put|play|lay)\b.*\b(?:music|song|track|beat)\b/);
+  if (music) {
+    const own = ctx.media.filter((m) => m.hasVideo === false && !m.builtIn);
+    const named = own.find((m) => p.includes(m.name.toLowerCase().replace(/\.[a-z0-9]+$/, "")));
+    const built = SOUNDTRACKS.find((s) => p.includes(s.name.toLowerCase().replace(/ \(.*/, ""))) ?? SOUNDTRACKS.find((s) => s.id === "jolly-drama")!;
+    const sel = selectedRange(tl, input.selectedItemIds), song = named ?? own[0];
+    return say({ op: "add_music", source: song?.id ?? built.id, start: sel?.start ?? (/here/.test(p) ? input.playhead : 0), end: sel?.end }, `Put "${song?.name ?? built.name}" under ${sel ? "the selected part" : "the edit"}. It dips when people talk.`);
+  }
+  if (!it) return null;
+  const one = /\b(?:this|that|it|the) ?(?:clip|shot|part|one|video)?\b/.test(p) || input.selectedItemIds.length > 0;
+  const whole = /\b(everything|whole|entire|all|edit|movie|pac(?:e|ing))\b/.test(p);
+  if (one && !whole) {
+    const times = p.match(/(\d+(?:\.\d+)?)\s*(?:x\b|times)/), pct = p.match(/(\d+)\s*(?:%|percent)/);
+    if (/slow[- ]?mo|slow (?:this|that|it|the)|slower|half speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: pct ? Number(pct[1]) / 100 : 0.5 }, "Slowed this shot down.");
+    if (/normal speed|regular speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: 1 }, "Back to normal speed.");
+    if (/speed (?:this|that|it|the)|speed up|faster|double speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: times ? Number(times[1]) : 2 }, "Sped this shot up.");
+    if (/\bswap\b|\bswitch\b/.test(p) && /next|previous|before|after/.test(p)) {
+      const o = v1[/next|after/.test(p) ? k + 1 : k - 1];
+      return o ? say({ op: "swap_items", itemId: it.id, otherId: o.id }, "Swapped the two shots.") : ["There is no shot there to swap with."];
+    }
+    if (/\b(?:move|put|bring|send)\b/.test(p)) {
+      const to = p.match(/\b(?:to|at) (?!the )(.+)$/), t = to ? seconds(to[1]) : null;
+      if (/(?:the )?(?:start|beginning|front|very top)\b/.test(p)) return say({ op: "move_item", itemId: it.id, otherId: v1[0].id, before: true }, "Moved this shot to the start.");
+      if (/\bthe end\b/.test(p)) return say({ op: "move_item", itemId: it.id, otherId: v1[v1.length - 1].id, before: false }, "Moved this shot to the end.");
+      if (/\b(?:earlier|before the (?:previous|last)|back one|up one)\b/.test(p) && v1[k - 1]) return say({ op: "move_item", itemId: it.id, otherId: v1[k - 1].id, before: true }, "Moved this shot one earlier.");
+      if (/\b(?:later|after the next|forward one|down one)\b/.test(p) && v1[k + 1]) return say({ op: "move_item", itemId: it.id, otherId: v1[k + 1].id, before: false }, "Moved this shot one later.");
+      if (t != null) return say({ op: "move_item", itemId: it.id, start: t }, `Moved this shot to ${t} seconds.`);
+    }
+    if (/\bfade\b/.test(p)) return say({ op: "set_clip", itemId: it.id, ...(/\bout\b|to black/.test(p) ? { fadeOut: 1 } : { fadeIn: 1 }) }, /\bout\b|to black/.test(p) ? "This shot fades to black." : "This shot fades in.");
+    const swap = p.match(/\b(?:replace|change|swap)\b.*\bwith (.+)$/);
+    if (swap) return say({ op: "replace_clip", itemId: it.id, source: swap[1] }, "Replaced this shot.");
+    const long = p.match(/\b(?:make|cut|trim|keep)\b.*?\b(?:to |only )?((?:\d+(?:\.\d+)?|[a-z]+) (?:s|sec|seconds?))(?: long)?$/), n = long ? seconds(long[1]) : null;
+    if (n) return say({ op: "trim", itemId: it.id, duration: n }, `This shot is ${n} seconds now.`);
+  }
+  const insert = p.match(/^(?:add|insert|put in|drop in) (?:the )?(?:clip |video |photo )(.+?)(?: here)?$/);
+  if (insert) return say({ op: "insert_clip", source: insert[1], start: input.playhead }, "Put it in here.");
+  return null;
+}
+
+async function heuristic(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<EditResult> {
   const p = input.prompt.toLowerCase();
+  const byHand = input.presetId ? null : await spokenEdit(input, tl, ctx);
+  if (byHand) {
+    if (tl.captions.style !== "none") buildCaptionCues(tl, ctx);
+    return { timeline: tl, explanation: byHand, usedAI: false };
+  }
   const explanation: string[] = [];
   const preset =
     input.presets.find((x) => x.id === input.presetId) ??

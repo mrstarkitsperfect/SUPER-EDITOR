@@ -73,9 +73,15 @@ export function run(cmd: string, args: string[], onStderr?: (line: string) => vo
   });
 }
 
-/** HDR phone video (HLG or PQ) to normal colour. Run it after scaling down: it is slow on 4K. */
-export const HDR_TO_SDR = (kind: "hlg" | "pq") =>
-  `zscale=tin=${kind === "hlg" ? "arib-std-b67" : "smpte2084"}:pin=bt2020:min=bt2020nc:rin=tv:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.7:desat=0:peak=5,zscale=t=bt709:m=bt709:p=bt709:r=tv:d=error_diffusion,format=yuv420p`;
+/**
+ * HDR phone video (HLG or PQ) to normal colour. Run it after scaling down: PQ is slow on 4K.
+ * HLG is made to be shown on normal screens as it is, so only its colours are converted. Tone mapping it
+ * the way PQ needs turned skin orange, grass red and white blue.
+ */
+export const HDR_LOOK = 2; // raise it when the conversion below changes, so old previews are made again
+export const HDR_TO_SDR = (kind: "hlg" | "pq") => kind === "hlg"
+  ? "zscale=tin=bt2020-10:pin=bt2020:min=bt2020nc:rin=tv:t=bt709:m=bt709:p=bt709:r=tv:d=error_diffusion,format=yuv420p"
+  : `zscale=tin=smpte2084:pin=bt2020:min=bt2020nc:rin=tv:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.7:desat=0:peak=5,zscale=t=bt709:m=bt709:p=bt709:r=tv:d=error_diffusion,format=yuv420p`;
 
 export interface ProbeInfo {
   duration: number;

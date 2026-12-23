@@ -147,21 +147,24 @@ function shotFilter(s: Shot, input: number, out: string, ctx: Ctx, W: number, H:
   const conv = a.sdMatrix && !a.hdr ? ":in_color_matrix=bt601:out_color_matrix=bt709" : "";
   const g = c.multicamId ? ctx.multicams.find((m) => m.id === c.multicamId) : undefined;
   const fix = fixFor(g, a.id, c.grade);
-  // shrink first, then convert HDR: the conversion is slow at 4K
-  const colour = (a.hdr ? `,${HDR_TO_SDR(a.hdr)}` : "") + (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p,setsar=1";
   const z = Math.max(1, c.zoom || 1);
   const v = speedOf(c);
-  // slow motion: neighbouring frames are blended, so 30 fps footage doesn't stutter
-  const slow = v < 0.99 ? `,framerate=fps=${fpsExpr}:interp_start=0:interp_end=255:scene=100` : "";
-  const pre = `[${input}:v:0]${v !== 1 ? `setpts=(PTS-STARTPTS)/${v.toFixed(4)}${slow},` : ""}fps=${fpsExpr}:start_time=0`;
+  // slow motion from a file without enough frames: the ones in between are worked out from how things move.
+  // Blending neighbours instead shows two faces at once. It is slow work, so it never works on more than 720p.
+  const slow = v < 0.99 && (a.fps || 30) * v < fps * 0.9;
+  const pre = `[${input}:v:0]${v !== 1 ? `setpts=(PTS-STARTPTS)/${v.toFixed(4)},` : ""}` +
+    (slow ? `scale=w='iw*min(1,min(max(${W}/iw,${H}/ih),720/min(iw,ih)))':h=-2${conv}${a.hdr ? `,${HDR_TO_SDR(a.hdr)}` : ",format=yuv420p"},minterpolate=fps=${fpsExpr}:mi_mode=mci:mc_mode=obmc:me_mode=bilat:me=epzs,` : "") +
+    `fps=${fpsExpr}:start_time=0`;
+  // shrink first, then convert HDR: the conversion is slow at 4K
+  const colour = (a.hdr && !slow ? `,${HDR_TO_SDR(a.hdr)}` : "") + (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p,setsar=1";
   let pic: string;
   if (clipFit(c, a, W / H) === "blur") {
     const sw = even(W / 8), sh = even(H / 8);
-    pic = `${pre},scale=${even(W)}:${even(H * z)}:force_original_aspect_ratio=decrease:force_divisible_by=2${conv}${colour},split[${out}a][${out}b];` +
+    pic = `${pre},scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=decrease:force_divisible_by=2${slow ? "" : conv}${colour},split[${out}a][${out}b];` +
       `[${out}a]scale=${sw}:${sh}:force_original_aspect_ratio=increase,crop=${sw}:${sh},gblur=sigma=6,eq=brightness=-0.12:saturation=0.85,scale=${W}:${H}:flags=bilinear,setsar=1[${out}c];` +
       `[${out}b]crop=w='min(iw,${W})':h='min(ih,${H})'[${out}d];[${out}c][${out}d]overlay=(W-w)/2:(H-h)/2:shortest=1`;
   } else {
-    pic = `${pre},scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=increase${conv},crop=${W}:${H}${colour}`;
+    pic = `${pre},scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=increase${slow ? "" : conv},crop=${W}:${H}${colour}`;
   }
   const d = frames / fps;
   return pic +

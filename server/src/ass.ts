@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Position, TextItem, Timeline } from "../../shared/types.ts";
+import { UNDER_NAME, textEdges } from "../../shared/frame.ts";
 
 /** Fonts shipped with the editor (the preview loads the same files, so export and preview match). */
 export const FONTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/public/fonts");
@@ -25,12 +26,13 @@ const colour = (hex: string) => {
 const clean = (s: string) => s.replace(/\\/g, "\u29F5").replace(/\{/g, "(").replace(/\}/g, ")").replace(/\r?\n/g, "\\N");
 
 function anchor(p: Position, W: number, H: number) {
+  const edge = textEdges(W / H);
   const [v, h] = p === "center" ? ["center", "center"] : p.split("-");
   const col = h === "left" ? 0 : h === "right" ? 2 : 1;
   return {
     an: (v === "top" ? 7 : v === "bottom" ? 1 : 4) + col,
     x: Math.round(h === "left" ? W * 0.06 : h === "right" ? W * 0.94 : W / 2),
-    y: Math.round(v === "top" ? H * 0.07 : v === "bottom" ? H * 0.9 : H / 2),
+    y: Math.round(v === "top" ? H * edge.top : v === "bottom" ? H * edge.bottom : H / 2),
   };
 }
 
@@ -54,6 +56,10 @@ function textEvents(it: TextItem, W: number, H: number, layer: number): string[]
   const base = `\\an${an}\\1c${colour(it.color)}${it.bold ? "" : "\\fnInter SemiBold\\b0"}${style(px)}`;
 
   const body = (t: number) => {
+    if (!it.counter && it.layout === "name" && it.text.includes("\n")) {
+      const [name, ...under] = it.text.split("\n");
+      return `${clean(name)}\\N{\\fnInter SemiBold\\b0${style(px * UNDER_NAME)}}${clean(under.join("\n"))}`;
+    }
     if (!it.counter) return clean(it.text);
     const n = counterValue(it.counter, it.duration, t - s);
     const label = it.text.replace("{n}", "").trim();
@@ -122,7 +128,7 @@ export function buildAss(tl: Timeline, W: number, H: number, from: number, to: n
   const texts = tl.tracks
     .filter((t) => t.kind === "video" && t.id !== "V1" && !t.hidden)
     .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
-    .flatMap((t) => t.items.filter((i): i is TextItem => i.type === "text" && shows(i, i.start + i.duration)).map((i) => ({ i, layer: Number(t.id.slice(1)) })));
+    .flatMap((t) => t.items.filter((i): i is TextItem => i.type === "text" && !i.note && shows(i, i.start + i.duration)).map((i) => ({ i, layer: Number(t.id.slice(1)) })));
   const cues = tl.captionCues?.filter((c) => shows(c, c.end)) ?? [];
   const events = [...texts.flatMap(({ i, layer }) => textEvents(i, W, H, layer)), ...captionEvents({ ...tl, captionCues: cues }, W, H)];
   if (!events.length) return null;

@@ -1,8 +1,11 @@
 // Client-side timeline helpers (mirror of the server engine where the UI needs it).
 import { pictureAt, skipInto, speedOf } from '../../shared/frame'
+import { keepOverlays } from '../../shared/overlays'
 import type {
   AngleClip, ClipItem, ColorFix, ColorGrade, MediaAsset, MulticamAngle, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
 } from '../../shared/types'
+
+export { keepOverlays }
 
 export interface Sources { media: MediaAsset[]; multicams: MulticamGroup[] }
 
@@ -67,44 +70,6 @@ export function splitAt(tl: Timeline, trackId: string, time: number): string | n
   if (right.type === 'clip') skipInto(right, offset)
   t.items.splice(idx, 1, left, right)
   return right.id
-}
-
-/**
- * Runs a change to the main cut and moves titles, effects and sounds along with the shots they sit on.
- * Something whose shot is gone goes to where the cut closed up. Long music stays put, shortened if the edit got shorter.
- */
-export function keepOverlays<R>(tl: Timeline, change: () => R): R {
-  const v1 = tl.tracks.find((t) => t.id === 'V1')
-  if (!v1) return change()
-  const old = v1.items.map((i) => ({ ...i })).sort((a, b) => a.start - b.start)
-  const oldEnd = old.length ? old[old.length - 1].start + old[old.length - 1].duration : 0
-  const was = new Map(tl.tracks.filter((t) => t !== v1).flatMap((t) => t.items.map((i) => [i.id, i.start] as const)))
-  const r = change()
-  const now = [...v1.items].sort((a, b) => a.start - b.start)
-  const newEnd = now.length ? now[now.length - 1].start + now[now.length - 1].duration : 0
-  const same = (a: TimelineItem, b: TimelineItem) => a.type === 'clip' && b.type === 'clip' && a.assetId === b.assetId && a.multicamId === b.multicamId
-  /** Where the moment that used to be at time t is now. */
-  const moved = (t: number): number => {
-    const k = old.findIndex((c) => t >= c.start - 0.001 && t < c.start + c.duration)
-    if (k < 0) return t >= oldEnd ? newEnd + (t - oldEnd) : t
-    const c = old[k] as ClipItem, src = pictureAt(c, t)
-    const holds = now.filter((n): n is ClipItem => same(n, c) && src >= (n as ClipItem).srcIn - 0.02 && src < (n as ClipItem).srcIn + n.duration * speedOf(n as ClipItem))
-    const hit = holds.find((n) => n.id === c.id) ?? holds[0]
-    if (hit) return hit.start + (src - hit.srcIn) / speedOf(hit)
-    for (const next of old.slice(k + 1)) { const n = now.find((x) => x.id === next.id); if (n) return n.start }
-    return Math.max(0, newEnd - 0.5)
-  }
-  for (const t of tl.tracks) {
-    if (t === v1) continue
-    for (const i of t.items) {
-      const s = was.get(i.id)
-      if (s == null || Math.abs(s - i.start) > 0.0005) continue // new, or placed by the change itself
-      if (i.type === 'audio') { if (newEnd < oldEnd && s + i.duration <= oldEnd + 0.1 && s + i.duration > newEnd && newEnd - s > 0.5) i.duration = round(newEnd - s); continue }
-      i.start = round(Math.max(0, moved(s)))
-    }
-    t.items.sort((a, b) => a.start - b.start)
-  }
-  return r
 }
 
 export function deleteItems(tl: Timeline, ids: Set<string>) {

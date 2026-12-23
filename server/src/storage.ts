@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FsEntry, MediaAsset, StorageReport } from "../../shared/types.ts";
-import { HDR_TO_SDR, probe, run } from "./ffmpeg.ts";
+import { HDR_LOOK, HDR_TO_SDR, probe, run } from "./ffmpeg.ts";
 import { PHOTO_EXT } from "./photo.ts";
 import { DATA_DIR, DIRS, assetPath, db, fileFromUrl, urlFor } from "./store.ts";
 
@@ -134,6 +134,7 @@ export async function makePreview(a: MediaAsset, onProgress?: (p: number, m: str
   if (r.code !== 0) r = await make([]);
   if (r.code !== 0) { fs.rmSync(tmp, { force: true }); throw new Error(`Couldn't make a preview of ${a.name}: ${r.stderr.slice(-300)}`); }
   fs.renameSync(tmp, out);
+  if (a.hdr) a.hdrLook = HDR_LOOK;
   a.preview = `${urlFor(out)}?v=${Date.now().toString(36)}`;
   return a.preview;
 }

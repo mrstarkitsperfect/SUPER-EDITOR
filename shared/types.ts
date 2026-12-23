@@ -59,6 +59,8 @@ export interface MediaAsset {
   channelLevels?: { channels: number; left: number; right: number };
   /** Light H.264 copy the editor plays when the browser can't show the original (exports use the original). */
   preview?: string;
+  /** Which way of turning HDR into normal colour the preview was made with; an older one is made again. */
+  hdrLook?: number;
   /** A picture shown as a still clip: where the photo itself is on disk. */
   photo?: string;
   /** Music that came with the editor. */
@@ -175,9 +177,31 @@ export interface StyleBreakdown {
 }
 
 /** What the editor has learned from references and approved exports. */
+/** What the footage looks like it was filmed for. */
+export interface VideoGuess {
+  mode: "reality" | "documentary" | "vlog" | "recap" | "scripted" | "podcast" | "standard";
+  name: string;
+  /** 0 to 1. */
+  sure: number;
+  why: string;
+  /** What the video would be about, when Claude looked at it. */
+  story?: string;
+}
+export interface Recognized {
+  options: VideoGuess[];
+  /** One of them is clear enough to start on. */
+  clear: boolean;
+  aspect?: Aspect;
+  clips: number;
+  /** Clips still being studied or listened to: until then this is a first look. */
+  pending: number;
+}
+
 export interface Learnings {
   /** Short rules ("Cut every ~1.5s in shorts", "Always ding on numbered tips"). Fed to Claude on every edit. */
   memory: string[];
+  /** Rules the user said out loud or typed ("always put names at the bottom"). Never rewritten by the editor. */
+  told?: string[];
   examples: { at: number; kind: "reference" | "approved"; title: string; stats: Record<string, number | string>; prompts?: string[]; dna?: EditDNA }[];
   approvedCount: number;
 }
@@ -328,8 +352,10 @@ export interface TextItem extends ItemBase {
   animOut: TextAnim;
   /** Optional animated counter: text may contain {n}, replaced by the value. */
   counter?: { from: number; to: number; easing: "linear" | "exponential" | "ease-out" };
-  /** "stacked" puts the words in small type above the big number (e.g. DAY / 44). */
-  layout?: "inline" | "stacked";
+  /** "stacked" puts the words in small type above the big number (e.g. DAY / 44); "name" sets the lines under the first one smaller (name / role). */
+  layout?: "inline" | "stacked" | "name";
+  /** A reminder for the maker ("family tagline goes here"): shown while editing, never in the finished video. */
+  note?: boolean;
 }
 
 /** A box in the frame, 0..1 of width / height. */
