@@ -18,6 +18,8 @@ export const DIRS = {
   previews: path.join(DATA_DIR, "previews"),
   /** Finished pieces of exports, so a re-export only renders what changed and a stopped export picks up where it was. */
   render: path.join(DATA_DIR, "render"),
+  /** Claude's answers for a job that hasn't finished yet. */
+  answers: path.join(DATA_DIR, "answers"),
   models: path.join(DATA_DIR, "models"),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });

@@ -65,7 +65,7 @@ npm run build && npm start   # serves the built editor from http://localhost:878
 
 | Variable | Enables |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | Claude for the prompt box, style descriptions and smart clip picking. Without it, Stark Choppa uses measured styles and a rule-based prompt parser. |
+| `ANTHROPIC_API_KEY` | Claude for the prompt box, style descriptions and smart clip picking. Without it, Stark Choppa uses measured styles and a rule-based prompt parser. Story edits say what Claude cost. If credit runs out halfway, the finished episodes are kept and running the same edit again only pays for the missing ones. |
 | `ANTHROPIC_WORKSPACE_ID` | Only needed if Claude says your key "is not scoped to a workspace". Easier fix: make a regular key (starts with `sk-ant-api`) in the Claude Console under Settings > API keys. |
 | `ELEVENLABS_API_KEY` | Transcripts by ElevenLabs instead of the free one on your computer. |
 | `YOUTUBE_CLIENT_ID` / `_SECRET` / `_REFRESH_TOKEN` | YouTube auto-posting. Create an OAuth client in Google Cloud, enable YouTube Data API v3, and get a refresh token with the `youtube.upload` scope (for example with the OAuth Playground). Uploads are private by default (`YOUTUBE_PRIVACY`). |
