@@ -8,6 +8,7 @@ A prompt-driven AI video editor. Describe the edit in plain English and Stark Ch
 
 | Area | What you get |
 | --- | --- |
+| **Reality show, documentary, travel vlog** | Hand over a whole folder of phone footage and pick a kind (or type "make this a reality show"). It works out which clips are confessionals, scenes or just visuals, puts them in the order they were filmed, and builds scenes with each confessional next to the moment it talks about. Teaser, title, day and place cards, name tags, cutaways while people keep talking, music under speech, matched volume and color. Every clip shows what it was taken for, and you can change it. |
 | **Prompt box** | "Top left, drop down #1, #2… every time I mention the tip number, slide up at the end of that clip, put them on V6, ding on each." Claude turns requests into timeline operations: animated text, counters (with linear / exponential easing), flashes, sound effects, style changes, pause removal, aspect changes. Uses the transcript to time things to what you say. |
 | **Multi-track timeline** | V1 main cut plus overlay tracks V2+, audio tracks A1+ with waveforms. Split (S), trim, delete with ripple, drag items between tracks, undo/redo, hide/mute tracks, drag sounds from the library. |
 | **Style learning** | Paste a link (YouTube, TikTok, Instagram, Vimeo… via yt-dlp) or upload a file. Stark Choppa measures cut pace, shot length distribution, pause trimming, loudness, color and framing; Claude studies sampled frames for captions, punch-ins and graphics. Saved as a preset, grouped by **video type** or **creator**, editable. |
@@ -16,7 +17,9 @@ A prompt-driven AI video editor. Describe the edit in plain English and Stark Ch
 | **Full podcasts** | Auto edit spots a multicam or long recording and keeps the whole conversation: it trims only the dead air where recording starts and stops (Claude double-checks with the transcript when keys are set), cuts cameras just before whoever starts talking (no shot under ~2s, wide shot for crosstalk, short cutaways on long answers) and color matches every camera to one reference. |
 | **Audio** | Pick which camera or recorder track is the sound for the whole edit. One-click fixes: fill left with right (and the reverse), mono, swap L/R, level, even out volume, clear voice, reduce noise. Import music or voice-overs (wav, mp3, m4a, flac…) onto audio tracks with volume, fades and automatic lowering under speech. |
 | **Auto clips** | Scores a long video for energy, speech density and visual change (or, with a transcript, Claude picks hook-to-payoff moments). Open any clip as a 9:16 short with captions. |
-| **Export** | Renders the whole timeline with ffmpeg: crops/zooms, grade, animated text and counters, flashes, burned-in captions, mixed sound effects. |
+| **Export** | Renders the whole timeline with ffmpeg: crops/zooms, grade, animated text and counters, flashes, burned-in captions, mixed sound effects. Long videos are made in short pieces, so an hour works like a minute, and an export that was interrupted or changed a little only redoes what is missing. One broken clip becomes a note, not a failed export. The finished file is checked for black or frozen picture, silence and clipping, with times to look at. |
+| **Phone footage** | iPhone and Android HDR is converted to normal color, filming times are read from the files, upright clips in a wide frame sit over a soft copy of themselves. |
+| **Transcripts** | Written on your own computer for free with an open speech model (one download of about 490 MB the first time). With an ElevenLabs key, ElevenLabs is used instead. |
 | **Schedule** | Personal social calendar: accounts, a composer, a week view and a queue. YouTube can auto-post with your own API credentials. Other platforms run in reminder mode: when it's time you get a notification with the video and caption ready. |
 
 ## Quick start
@@ -36,6 +39,7 @@ On Windows (PowerShell):
 winget install OpenJS.NodeJS.LTS; winget install Git.Git
 # close and reopen PowerShell, then:
 git clone https://github.com/mrstarkitsperfect/SUPER-EDITOR.git; cd SUPER-EDITOR
+# already have it? then instead: cd SUPER-EDITOR; git pull
 npm run setup
 copy server\.env.example server\.env; notepad server\.env
 npm run dev
@@ -55,7 +59,7 @@ npm run build && npm start   # serves the built editor from http://localhost:878
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Claude for the prompt box, style descriptions and smart clip picking. Without it, Stark Choppa uses measured styles and a rule-based prompt parser. |
 | `ANTHROPIC_WORKSPACE_ID` | Only needed if Claude says your key "is not scoped to a workspace". Easier fix: make a regular key (starts with `sk-ant-api`) in the Claude Console under Settings > API keys. |
-| `ELEVENLABS_API_KEY` | Word-level transcripts (captions, "when I say X" prompts, transcript-aware clips). |
+| `ELEVENLABS_API_KEY` | Transcripts by ElevenLabs instead of the free one on your computer. |
 | `YOUTUBE_CLIENT_ID` / `_SECRET` / `_REFRESH_TOKEN` | YouTube auto-posting. Create an OAuth client in Google Cloud, enable YouTube Data API v3, and get a refresh token with the `youtube.upload` scope (for example with the OAuth Playground). Uploads are private by default (`YOUTUBE_PRIVACY`). |
 
 TikTok and Instagram auto-posting require an approved developer app (TikTok Content Posting API, Meta Graph API). Until then those accounts use reminder mode.
@@ -73,7 +77,9 @@ shared/   Types used by both (timeline model, presets, posts).
 - **Edit engine** (`engine.ts`): deterministic. The AI only emits parameters and operations; this module applies them (silence trimming, rhythm cutting, punch-ins, multicam switching, captions).
 - **Planner** (`planner.ts`): Claude converts the prompt + timeline + transcript into typed operations; a rule-based fallback runs without a key.
 - **Multicam** (`multicam.ts`): onset-envelope cross-correlation for sync with a confidence score.
-- **Render** (`render.ts`): one ffmpeg filter graph per export.
+- **Story** (`story.ts`, `formats.ts`): logs every clip, plans scenes, lays them on the timeline. Claude looks at stills and transcripts when a key is set; sound, words, movement and filming time decide without one. `formats.ts` holds what belongs to each kind of show.
+- **Transcripts** (`transcribe.ts`, `speech-worker.mjs`): NVIDIA Parakeet v3 (CC BY 4.0) through sherpa-onnx, in its own process. `STYLECUT_LOCAL_SPEECH=0` turns it off.
+- **Render** (`render.ts`, `ass.ts`): pieces of up to a minute, cached in `data/render`, joined without re-encoding.
 - **Scheduler** (`social.ts`): checks the queue every 30s and posts or flags posts as ready.
 
 Data lives in `server/data/` (media, thumbnails, exports, `db.json`).

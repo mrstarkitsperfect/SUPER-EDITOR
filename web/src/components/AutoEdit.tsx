@@ -1,6 +1,7 @@
 import { flatClips } from '../timeline'
 import { useState } from 'react'
 import type { Aspect, MediaAsset, MulticamGroup, Preset } from '../../../shared/types'
+import type { EditMode } from '../api'
 
 export interface AutoEditOptions {
   presetId?: string
@@ -8,8 +9,10 @@ export interface AutoEditOptions {
   maxDuration: number | null
   captions: boolean
   prompt?: string
-  mode?: 'auto' | 'podcast' | 'standard'
+  mode?: EditMode
   tightenSilence?: boolean
+  title?: string
+  cast?: string
 }
 
 interface Props {
@@ -35,6 +38,15 @@ const LENGTHS: { label: string; value: number | null }[] = [
   { label: 'Full', value: null }, { label: '30s', value: 30 }, { label: '60s', value: 60 }, { label: '90s', value: 90 }, { label: '3 min', value: 180 },
 ]
 
+const STORY_LENGTHS: { label: string; value: number | null }[] = [
+  { label: 'Best fit', value: null }, { label: '3 min', value: 180 }, { label: '5 min', value: 300 }, { label: '10 min', value: 600 }, { label: '20 min', value: 1200 }, { label: '30 min', value: 1800 }, { label: '45 min', value: 2700 },
+]
+const STORIES: { id: EditMode; label: string; what: string; notes: string }[] = [
+  { id: 'reality', label: 'Reality show', what: 'Finds the confessionals, builds scenes in the order they happened, and cuts to what people said about each moment. Teaser, title, name tags, day and place cards, music under talking.', notes: 'What happened, who fell out with who, the funny parts. Example: "Girls trip to a lake house. Bri fell in the water, somebody ate Maya\'s cake. Funny, a little messy."' },
+  { id: 'documentary', label: 'Documentary', what: 'Interviews carry the story, footage plays over them, slower and calmer.', notes: 'What it is about and what the viewer should come away with.' },
+  { id: 'vlog', label: 'Travel vlog', what: 'Place by place, short shots, someone talking to camera leads the way.', notes: 'Where you went and the best moments.' },
+]
+
 /** One-click edit: pick a style, a format and a length, and the whole timeline is built for you. */
 export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, modal, initialPresetId, onRun, onClose }: Props) {
   const [presetId, setPresetId] = useState(initialPresetId ?? '')
@@ -42,7 +54,12 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
   const [len, setLen] = useState(0)
   const [captions, setCaptions] = useState(transcriptionOn)
   const [extras, setExtras] = useState('')
-  const [mode, setMode] = useState<'auto' | 'podcast' | 'standard'>('auto')
+  const [mode, setMode] = useState<EditMode>('auto')
+  const [storyLen, setStoryLen] = useState(0)
+  const [title, setTitle] = useState('')
+  const [cast, setCast] = useState('')
+  const [notes, setNotes] = useState('')
+  const story = STORIES.find((s) => s.id === mode)
   const [tighten, setTighten] = useState(false)
   // what goes on the timeline: each multicam once, plus loose videos (audio files are music, not footage)
   const inGroup = new Set(multicams.flatMap((g) => flatClips(g).map((c) => c.assetId)))
@@ -51,7 +68,13 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
   const pieces = multicams.length + loose.length
   const sorted = [...presets].sort((a, b) => b.createdAt - a.createdAt)
 
-  const run = () => onRun({
+  const unready = loose.filter((m) => !m.analysis).length, unheard = loose.filter((m) => m.analysis && m.hasAudio && !m.transcript && (m.analysis.loudness ?? -99) > -60).length
+  const songs = media.filter((m) => m.hasVideo === false).length
+
+  const run = () => story ? onRun({
+    mode, maxDuration: STORY_LENGTHS[storyLen].value, captions, aspect: FORMATS[format].aspect,
+    prompt: notes.trim() || undefined, title: title.trim() || undefined, cast: cast.trim() || undefined,
+  }) : onRun({
     presetId: presetId || undefined,
     aspect: FORMATS[format].aspect,
     maxDuration: LENGTHS[len].value,
@@ -68,7 +91,7 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
       <div className="autoedit-head">
         <div>
           <h3>Auto edit</h3>
-          <p className="muted">{multicams.length ? `${multicams.length} multicam${multicams.length > 1 ? 's' : ''}${loose.length ? ` + ${loose.length} clip${loose.length > 1 ? 's' : ''}` : ''}` : `${loose.length} clip${loose.length === 1 ? '' : 's'}`} · {total >= 120 ? `${Math.round(total / 60)} min` : `${Math.round(total)}s`} of footage. {podcastLikely ? 'Keeps the whole conversation, trims the dead start and end, cuts cameras to whoever is talking.' : 'Cuts pauses, tightens shots, applies the style.'}</p>
+          <p className="muted">{multicams.length ? `${multicams.length} multicam${multicams.length > 1 ? 's' : ''}${loose.length ? ` + ${loose.length} clip${loose.length > 1 ? 's' : ''}` : ''}` : `${loose.length} clip${loose.length === 1 ? '' : 's'}`} · {total >= 120 ? `${Math.round(total / 60)} min` : `${Math.round(total)}s`} of footage. {story ? story.what : podcastLikely ? 'Keeps the whole conversation, trims the dead start and end, cuts cameras to whoever is talking.' : 'Cuts pauses, tightens shots, applies the style.'}</p>
         </div>
         <div className="ae-go">
           <button className="primary big" onClick={run} disabled={!!busy || !pieces} title="Ctrl+Enter">{busy ?? '⚡ Auto edit'}</button>
@@ -81,10 +104,22 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
         <div className="seg small">
           <button className={mode === 'auto' ? 'on' : ''} onClick={() => setMode('auto')} title="Multicam or long footage gets the podcast edit, everything else the punchy edit">Auto</button>
           <button className={mode === 'podcast' ? 'on' : ''} onClick={() => setMode('podcast')} title="Full-length conversation: nothing cut from the middle">Full podcast</button>
+          {STORIES.map((s) => <button key={s.id} className={mode === s.id ? 'on' : ''} onClick={() => { setMode(s.id); setCaptions(false) }} title={s.what}>{s.label}</button>)}
           <button className={mode === 'standard' ? 'on' : ''} onClick={() => setMode('standard')} title="Short, tight edit: pauses removed, punch-ins">Short &amp; punchy</button>
         </div>
       </div>
-      {podcastLikely && (
+      {story && (
+        <>
+          <label className="ae-row top"><span className="ae-label">The story</span><textarea className="ae-notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={story.notes} /></label>
+          <label className="ae-row"><span className="ae-label">People</span><input className="ae-extras" value={cast} onChange={(e) => setCast(e.target.value)} placeholder='Optional, e.g. "Maya: planned the trip. Tasha: the cook. Bri: chaos"' /></label>
+          <label className="ae-row"><span className="ae-label">Title</span><input className="ae-extras" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Optional. Left empty, one is written for you" /></label>
+          <p className="ae-status">
+            {unready ? `Still studying ${unready} of ${loose.length} clips. You can start now; it waits for them. ` : unheard && transcriptionOn ? `Still writing down what is said in ${unheard} clip${unheard > 1 ? 's' : ''}. You can start now; it waits for them. ` : `All ${loose.length} clips are ready. `}
+            {songs ? `${songs} music track${songs > 1 ? 's' : ''} will play underneath.` : 'Link a song or two as well and they play underneath.'}
+          </p>
+        </>
+      )}
+      {!story && podcastLikely && (
         <label className="ae-row check">
           <span className="ae-label">Silences</span>
           <input type="checkbox" checked={tighten} onChange={(e) => setTighten(e.target.checked)} />
@@ -92,7 +127,7 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
         </label>
       )}
 
-      <div className="ae-row">
+      {!story && <div className="ae-row">
         <span className="ae-label">Style</span>
         <div className="ae-styles">
           <button className={!presetId ? 'on' : ''} onClick={() => setPresetId('')}><strong>Clean &amp; punchy</strong><span>Built-in</span></button>
@@ -103,28 +138,28 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="ae-row">
         <span className="ae-label">Format</span>
-        <div className="seg small">{FORMATS.map((f, i) => <button key={f.label} className={format === i ? 'on' : ''} onClick={() => setFormat(i)} title={f.hint}>{f.label}</button>)}</div>
+        <div className="seg small">{FORMATS.map((f, i) => story && !i ? <button key={f.label} className={format === 0 ? 'on' : ''} onClick={() => setFormat(0)} title="16:9, like TV">Widescreen</button> : story && f.aspect === '16:9' ? null : <button key={f.label} className={format === i ? 'on' : ''} onClick={() => setFormat(i)} title={f.hint}>{f.label}</button>)}</div>
       </div>
 
       <div className="ae-row">
         <span className="ae-label">Length</span>
-        <div className="seg small">{LENGTHS.map((l, i) => <button key={l.label} className={len === i ? 'on' : ''} onClick={() => setLen(i)}>{l.label}</button>)}</div>
+        <div className="seg small">{story ? STORY_LENGTHS.map((l, i) => <button key={l.label} className={storyLen === i ? 'on' : ''} onClick={() => setStoryLen(i)}>{l.label}</button>) : LENGTHS.map((l, i) => <button key={l.label} className={len === i ? 'on' : ''} onClick={() => setLen(i)}>{l.label}</button>)}</div>
       </div>
 
       <label className="ae-row check">
         <span className="ae-label">Captions</span>
         <input type="checkbox" checked={captions} onChange={(e) => setCaptions(e.target.checked)} />
-        <span className="muted">{transcriptionOn ? 'Bold captions from your speech' : 'Needs transcription (ElevenLabs key)'}</span>
+        <span className="muted">{!transcriptionOn ? 'Needs transcripts: run npm run setup again' : story ? 'Plain subtitles at the bottom' : 'Bold captions from your speech'}</span>
       </label>
 
-      <label className="ae-row">
+      {!story && <label className="ae-row">
         <span className="ae-label">Extras</span>
         <input className="ae-extras" value={extras} onChange={(e) => setExtras(e.target.value)} placeholder='Optional, e.g. "ding and flash on every tip number"' />
-      </label>
+      </label>}
 
       <p className="hint">Replaces the current timeline. Undo with Ctrl+Z.</p>
     </div>

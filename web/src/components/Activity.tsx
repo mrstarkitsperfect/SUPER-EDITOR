@@ -6,7 +6,7 @@ export interface Upload { id: string; label: string; size: number; pct: number; 
 
 const KIND: Record<string, string> = {
   analyze: 'Analyzing', transcribe: 'Transcribing', 'learn-style': 'Studying reference', multicam: 'Syncing multicam',
-  prompt: 'Prompt', autoedit: 'Auto edit', clips: 'Auto clips', export: 'Export',
+  prompt: 'Prompt', autoedit: 'Auto edit', clips: 'Auto clips', export: 'Export', import: 'Linking', preview: 'Preview', storage: 'Storage',
 }
 const mb = (n: number) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(0.1, n / 1e6).toFixed(1)} MB`)
 const ago = (t: number) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s` }

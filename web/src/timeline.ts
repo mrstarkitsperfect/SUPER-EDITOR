@@ -68,12 +68,52 @@ export function splitAt(tl: Timeline, trackId: string, time: number): string | n
   return right.id
 }
 
-export function deleteItems(tl: Timeline, ids: Set<string>) {
-  for (const t of tl.tracks) {
-    const before = t.items.length
-    t.items = t.items.filter((i) => !ids.has(i.id))
-    if (t.id === 'V1' && t.items.length !== before) ripple(t)
+/**
+ * Runs a change to the main cut and moves titles, effects and sounds along with the shots they sit on.
+ * Something whose shot is gone goes to where the cut closed up. Long music stays put, shortened if the edit got shorter.
+ */
+export function keepOverlays<R>(tl: Timeline, change: () => R): R {
+  const v1 = tl.tracks.find((t) => t.id === 'V1')
+  if (!v1) return change()
+  const old = v1.items.map((i) => ({ ...i })).sort((a, b) => a.start - b.start)
+  const oldEnd = old.length ? old[old.length - 1].start + old[old.length - 1].duration : 0
+  const was = new Map(tl.tracks.filter((t) => t !== v1).flatMap((t) => t.items.map((i) => [i.id, i.start] as const)))
+  const r = change()
+  const now = [...v1.items].sort((a, b) => a.start - b.start)
+  const newEnd = now.length ? now[now.length - 1].start + now[now.length - 1].duration : 0
+  const same = (a: TimelineItem, b: TimelineItem) => a.type === 'clip' && b.type === 'clip' && a.assetId === b.assetId && a.multicamId === b.multicamId
+  /** Where the moment that used to be at time t is now. */
+  const moved = (t: number): number => {
+    const k = old.findIndex((c) => t >= c.start - 0.001 && t < c.start + c.duration)
+    if (k < 0) return t >= oldEnd ? newEnd + (t - oldEnd) : t
+    const c = old[k] as ClipItem, src = c.srcIn + (t - c.start)
+    const holds = now.filter((n): n is ClipItem => same(n, c) && src >= (n as ClipItem).srcIn - 0.02 && src < (n as ClipItem).srcIn + n.duration)
+    const hit = holds.find((n) => n.id === c.id) ?? holds[0]
+    if (hit) return hit.start + (src - hit.srcIn)
+    for (const next of old.slice(k + 1)) { const n = now.find((x) => x.id === next.id); if (n) return n.start }
+    return Math.max(0, newEnd - 0.5)
   }
+  for (const t of tl.tracks) {
+    if (t === v1) continue
+    for (const i of t.items) {
+      const s = was.get(i.id)
+      if (s == null || Math.abs(s - i.start) > 0.0005) continue // new, or placed by the change itself
+      if (i.type === 'audio') { if (newEnd < oldEnd && s + i.duration <= oldEnd + 0.1 && s + i.duration > newEnd && newEnd - s > 0.5) i.duration = round(newEnd - s); continue }
+      i.start = round(Math.max(0, moved(s)))
+    }
+    t.items.sort((a, b) => a.start - b.start)
+  }
+  return r
+}
+
+export function deleteItems(tl: Timeline, ids: Set<string>) {
+  keepOverlays(tl, () => {
+    for (const t of tl.tracks) {
+      const before = t.items.length
+      t.items = t.items.filter((i) => !ids.has(i.id))
+      if (t.id === 'V1' && t.items.length !== before) ripple(t)
+    }
+  })
 }
 
 /** Resolve a clip at timeline time t to the picture: (asset, time inside file, camera color fix). */
@@ -112,7 +152,7 @@ export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: M
   const srcT = clip.srcIn + (t - clip.start)
   if (clip.assetId) {
     const asset = src.media.find((m) => m.id === clip.assetId)
-    return asset ? { asset, time: srcT } : null
+    return asset ? { asset, time: srcT, color: fixFor(undefined, asset.id, clip.grade) ?? undefined } : null
   }
   const g = src.multicams.find((m) => m.id === clip.multicamId)
   if (!g) return null
@@ -120,7 +160,7 @@ export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: M
   const main = mainAngleOf(g, src.media)
   for (const i of [clip.angle ?? main, main, ...g.angles.keys()]) {
     const at = clipAt(g.angles[i], srcT, src.media)
-    if (at && isCam(at.asset)) return { asset: at.asset, time: at.time, color: fixFor(g, at.asset.id) ?? undefined }
+    if (at && isCam(at.asset)) return { asset: at.asset, time: at.time, color: fixFor(g, at.asset.id, clip.grade) ?? undefined }
   }
   return null
 }
@@ -128,6 +168,10 @@ export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: M
 /** Where the clip's sound comes from at timeline time t (the group's main-audio angle when one is set). */
 export function resolveAudio(clip: ClipItem, t: number, src: Sources): { asset: MediaAsset; time: number } | null {
   const srcT = clip.srcIn + (t - clip.start)
+  if (clip.sound) {
+    const asset = src.media.find((m) => m.id === clip.sound!.assetId)
+    return asset ? { asset, time: srcT + clip.sound.offset } : null
+  }
   if (clip.assetId) {
     const asset = src.media.find((m) => m.id === clip.assetId)
     return asset ? { asset, time: srcT } : null
@@ -162,21 +206,23 @@ export const aspectRatio = (a: Timeline['aspect']) => (a === '9:16' ? 9 / 16 : a
 export const NEUTRAL_GRADE: ColorGrade = { exposure: 0, contrast: 1, saturation: 1, temp: 0, tint: 0 }
 export const isNeutral = (x?: ColorGrade) => !x || (Math.abs(x.exposure) < 0.005 && Math.abs(x.contrast - 1) < 0.005 && Math.abs(x.saturation - 1) < 0.005 && Math.abs(x.temp) < 0.005 && Math.abs(x.tint) < 0.005)
 
-/** One file's full color: its camera's match, then the camera's adjustments, then the file's own. Null when untouched. */
-export function fixFor(g: MulticamGroup | undefined, assetId: string): ColorFix | null {
+/** Hand adjustments on top of a color fix. */
+function addGrade(f: ColorFix, x: ColorGrade) {
+  const gain = Math.pow(2, x.exposure)
+  f.r *= gain * (1 + 0.15 * x.temp)
+  f.g *= gain * (1 - 0.12 * x.tint)
+  f.b *= gain * (1 - 0.15 * x.temp)
+  f.contrast *= x.contrast
+  f.saturation = (f.saturation ?? 1) * x.saturation
+}
+
+/** One file's full color: its camera's match, then the camera's adjustments, the file's own, then the clip's. Null when untouched. */
+export function fixFor(g: MulticamGroup | undefined, assetId: string, clipGrade?: ColorGrade): ColorFix | null {
   const a = g?.angles.find((x) => angleClips(x).some((c) => c.assetId === assetId))
-  if (!g || !a) return null
-  const grades = [a.grade, g.fileGrade?.[assetId]].filter((x): x is ColorGrade => !isNeutral(x))
-  if (!a.color && !grades.length) return null
-  const f: ColorFix = { saturation: 1, ...(a.color ?? { r: 1, g: 1, b: 1, contrast: 1, brightness: 0 }) }
-  for (const x of grades) {
-    const gain = Math.pow(2, x.exposure)
-    f.r *= gain * (1 + 0.15 * x.temp)
-    f.g *= gain * (1 - 0.12 * x.tint)
-    f.b *= gain * (1 - 0.15 * x.temp)
-    f.contrast *= x.contrast
-    f.saturation = (f.saturation ?? 1) * x.saturation
-  }
+  const grades = [a?.grade, g?.fileGrade?.[assetId], clipGrade].filter((x): x is ColorGrade => !isNeutral(x))
+  if (!a?.color && !grades.length) return null
+  const f: ColorFix = { saturation: 1, ...(a?.color ?? { r: 1, g: 1, b: 1, contrast: 1, brightness: 0 }) }
+  for (const x of grades) addGrade(f, x)
   return f
 }
 
@@ -213,8 +259,9 @@ export function timelineWords(tl: Timeline, src: Sources) {
   for (const it of v1?.items ?? []) {
     if (it.type !== 'clip') continue
     const g = it.multicamId ? src.multicams.find((m) => m.id === it.multicamId) : undefined
-    const list = it.assetId ? src.media.find((m) => m.id === it.assetId)?.transcript?.words ?? [] : g ? groupWords(g, src.media, it.angle) : []
-    const a = it.srcIn, b = it.srcIn + it.duration
+    const off = it.sound?.offset ?? 0
+    const list = it.sound ? src.media.find((m) => m.id === it.sound!.assetId)?.transcript?.words ?? [] : it.assetId ? src.media.find((m) => m.id === it.assetId)?.transcript?.words ?? [] : g ? groupWords(g, src.media, it.angle) : []
+    const a = it.srcIn + off, b = a + it.duration
     for (const w of list) if (w.start >= a - 0.05 && w.start < b) words.push({ text: w.text, start: it.start + (w.start - a), end: it.start + Math.min(w.end, b) - a })
   }
   return words.sort((x, y) => x.start - y.start)

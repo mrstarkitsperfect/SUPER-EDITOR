@@ -17,6 +17,8 @@ export interface Analysis {
   envelope: number[];
   /** Voice-band levels in dBFS: background noise, typical speech, and the share of clipped samples. */
   audio?: { floorDb: number; speechDb: number; clipping: number };
+  /** How much the picture moves (0 = locked off, 10+ = busy handheld), from its key frames. */
+  motion?: number;
   /** Average luma 0..255, saturation 0..~180, chroma V offset (warmth). */
   brightness: number;
   saturation: number;
@@ -41,8 +43,15 @@ export interface MediaAsset {
   hasVideo?: boolean;
   /** What recorded it (make/model or encoder + picture format), to group files from the same camera. */
   device?: string;
-  /** Recording start from file metadata (seconds since epoch). */
+  /** When it was filmed (seconds since epoch), and where that came from: the camera, the file name, or only the file's date. */
   recordedAt?: number;
+  recordedFrom?: "camera" | "name" | "file";
+  /** Folder the original sits in, e.g. one folder per person's phone. */
+  folder?: string;
+  /** Filmed in HDR (iPhone / Android HDR video): converted to normal color for previews and exports. */
+  hdr?: "hlg" | "pq";
+  /** Recorded with standard-definition colour (some phones and older cameras): converted on export. */
+  sdMatrix?: boolean;
   /** Video codec and pixel format from ffprobe (e.g. hevc / yuv422p10le). */
   codec?: string;
   pixFmt?: string;
@@ -56,7 +65,25 @@ export interface MediaAsset {
   shrunk?: { fromBytes: number; toBytes: number; at: number };
   analysis?: Analysis;
   transcript?: Transcript;
+  /** What this clip is, worked out for story edits. */
+  story?: ClipStory;
   createdAt: number;
+}
+
+export type ClipKind = "confessional" | "scene" | "visual" | "unusable";
+
+/** How a story edit sees one clip. */
+export interface ClipStory {
+  kind: ClipKind;
+  /** Who is in it, by name when known. */
+  people: string[];
+  /** What happens, in a sentence. */
+  summary: string;
+  place?: string;
+  /** Best moments to show without words: seconds into the clip. */
+  moments: { at: number; what: string }[];
+  /** "claude" watched it, "rules" = worked out from sound, movement and names, "you" = set by hand. */
+  by: "claude" | "rules" | "you";
 }
 
 export type Aspect = "16:9" | "9:16" | "1:1" | "4:5";
@@ -265,6 +292,21 @@ export interface ClipItem extends ItemBase {
   zoom: number;
   volume: number;
   transitionIn?: Transition;
+  /**
+   * How the picture fits a frame of another shape. "fill" crops to fill it, "blur" shows all of it over a blurred
+   * copy of itself. Missing: blur for upright phone video in a wide frame, otherwise fill.
+   */
+  fit?: "fill" | "blur";
+  /** Seconds of fade from / to black. */
+  fadeIn?: number;
+  fadeOut?: number;
+  /**
+   * Sound from another file under this picture: a confessional or an interview keeps talking while we see what
+   * they are talking about. `offset` is added to the picture's source time, so splitting or trimming keeps sync.
+   */
+  sound?: { assetId: string; offset: number };
+  /** Color adjustments for this clip only. */
+  grade?: ColorGrade;
 }
 
 export interface TextItem extends ItemBase {
@@ -420,6 +462,11 @@ export interface ClipSuggestion {
   title: string;
   reason: string;
 }
+
+/** Something the check of a finished export noticed. */
+export interface ExportNote { time: number | null; level: "warn" | "info"; text: string }
+
+export interface ExportResult { url: string; name: string; duration: number; bytes: number; notes: ExportNote[] }
 
 export interface Job<T = unknown> {
   id: string;

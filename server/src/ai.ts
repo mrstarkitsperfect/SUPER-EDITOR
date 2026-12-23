@@ -36,18 +36,20 @@ export function friendlyAIError(e: unknown): string {
  */
 export async function askStructured<S extends z.ZodType>(
   schema: S,
-  opts: { system: string; content: Anthropic.Beta.BetaContentBlockParam[] | string; effort?: "low" | "medium" | "high" },
+  opts: { system: string; content: Anthropic.Beta.BetaContentBlockParam[] | string; effort?: "low" | "medium" | "high"; maxTokens?: number },
 ): Promise<z.infer<S>> {
-  const res = await getClient().beta.messages.parse({
+  // streamed: a long plan can take minutes, and a plain request that long gets cut off
+  const res = await getClient().beta.messages.stream({
     model: MODEL,
-    max_tokens: 16000,
+    max_tokens: opts.maxTokens ?? 16000,
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",
     output_config: { effort: opts.effort ?? "medium", format: betaZodOutputFormat(schema) },
     system: opts.system,
     messages: [{ role: "user", content: opts.content }],
-  } as Parameters<Anthropic["beta"]["messages"]["parse"]>[0]).catch((e: unknown) => { throw new Error(friendlyAIError(e)); });
+  } as Parameters<Anthropic["beta"]["messages"]["stream"]>[0]).finalMessage().catch((e: unknown) => { throw new Error(friendlyAIError(e)); });
   if (res.stop_reason === "refusal") throw new Error("Claude declined this request");
+  if (res.stop_reason === "max_tokens") throw new Error("Claude's answer was cut off because the plan was too long");
   if (res.parsed_output == null) throw new Error("Claude returned no parseable output");
   return res.parsed_output as z.infer<S>;
 }

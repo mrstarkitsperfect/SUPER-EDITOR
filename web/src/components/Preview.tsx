@@ -1,8 +1,9 @@
 import { AudioMeter, masterBus } from './AudioMeter'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
+import { clipFit } from '../../../shared/frame'
 import type { SfxInfo } from '../api'
-import { aspectRatio, captionCues, counterText, duration, fixFor, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
+import { aspectRatio, captionCues, counterText, duration, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
 
 interface Props {
   timeline: Timeline
@@ -85,7 +86,7 @@ function placement(p: Position): React.CSSProperties {
   const s: React.CSSProperties = { position: 'absolute' }
   if (h === 'left') s.left = '6%'
   else if (h === 'right') s.right = '6%'
-  else { s.left = 0; s.right = 0; s.textAlign = 'center' }
+  else { s.left = 0; s.right = 0; s.maxWidth = '100%'; s.padding = '0 6%'; s.textAlign = 'center' }
   if (v === 'top') s.top = '7%'
   else if (v === 'bottom') s.bottom = '10%'
   else { s.top = '50%' }
@@ -199,23 +200,24 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
   const a1 = timeline.tracks.find((t) => t.id === 'A1')
 
   const audioItems = useMemo(() => timeline.tracks.filter((t) => t.kind === 'audio' && !t.muted).flatMap((t) => t.items.filter((i): i is AudioItem => i.type === 'audio')), [timeline])
+  // only the files playing now or in the next few seconds are open: a movie can use hundreds, and a browser can't hold them all
+  const slot = Math.floor(playhead / 2) * 2
   const usedAssets = useMemo(() => {
     const ids = new Set<string>()
+    const near = (i: { start: number; duration: number }) => i.start < slot + 10 && i.start + i.duration > slot - 1
     for (const it of v1?.items ?? []) {
-      if (it.type !== 'clip') continue
+      if (it.type !== 'clip' || !near(it)) continue
+      if (it.sound) ids.add(it.sound.assetId)
       if (it.assetId) ids.add(it.assetId)
       else { const g = sources.multicams.find((x) => x.id === it.multicamId); if (g) flatClips(g).forEach((c) => ids.add(c.assetId)) }
+      if (ids.size > 14) break
     }
-    for (const it of audioItems) ids.add(it.assetId)
+    for (const it of audioItems) if (near(it)) ids.add(it.assetId)
     return sources.media.filter((m) => ids.has(m.id))
-  }, [v1, sources, audioItems])
+  }, [v1, sources, audioItems, slot])
   // captions are rebuilt from the edit as it is now, so cuts, moves and angle changes never leave them behind
   const cues = useMemo(() => (timeline.captions.style === 'none' ? [] : captionCues(timeline, sources)), [timeline, sources])
-  const colorFixes = useMemo(() => {
-    const out = new Map<string, ColorFix>()
-    for (const g of sources.multicams) for (const c of flatClips(g)) { const f = fixFor(g, c.assetId); if (f) out.set(c.assetId, f) }
-    return [...out.entries()]
-  }, [sources])
+  const backRef = useRef<HTMLCanvasElement>(null)
 
   // fit the frame inside the stage keeping the timeline aspect
   useLayoutEffect(() => {
@@ -233,6 +235,8 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
 
   const clip = v1 ? (itemAt(v1, playhead) as ClipItem | undefined) : undefined
   const resolved = clip?.type === 'clip' ? resolveClip(clip, playhead, sources) : null
+  const blurFit = clip?.type === 'clip' && !!resolved && clipFit(clip, resolved.asset, aspectRatio(timeline.aspect)) === 'blur'
+  const colorFixes: [string, ColorFix][] = resolved?.color ? [['now', resolved.color]] : []
   const heard = clip?.type === 'clip' ? resolveAudio(clip, playhead, sources) : null
 
   // ---- playback clock ----
@@ -304,10 +308,16 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
       const dlg = mainAsset?.id === aid
       const music = audioItems.find((it) => it.assetId === aid && playhead >= it.start && playhead < it.start + it.duration)
       const target = pic ? resolved!.time : dlg ? heard!.time : music ? music.srcIn + (playhead - music.start) : null
-      if (target == null) { if (!v.paused) v.pause(); continue }
+      if (target == null) {
+        if (!v.paused) v.pause()
+        // wait on the first frame of its next shot, so the cut to it is instant
+        const next = v1?.items.find((i) => i.type === 'clip' && i.start > playhead && i.start < playhead + 6 && (i.assetId === aid || i.sound?.assetId === aid))
+        if (next?.type === 'clip') { const at = next.assetId === aid ? next.srcIn : next.srcIn + next.sound!.offset; if (Math.abs(v.currentTime - at) > 0.05 && !v.seeking) v.currentTime = at }
+        continue
+      }
       // picture and sound from the same file share one element; a separate main audio gets its own
       let level = 0
-      if (dlg && !a1?.muted) level = Math.min(2, clip?.volume ?? 1)
+      if (dlg && !a1?.muted) level = Math.min(4, clip?.volume ?? 1) * (clip?.fadeOut ? clamp01((clip.start + clip.duration - playhead) / clip.fadeOut) : 1)
       else if (music && !dlg && !pic) {
         const into = playhead - music.start, left = music.start + music.duration - playhead
         const fade = Math.min(1, music.fadeIn > 0 ? into / music.fadeIn : 1, music.fadeOut > 0 ? left / music.fadeOut : 1)
@@ -324,6 +334,12 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
       } else {
         if (!v.paused) v.pause()
         if (drift > 0.02) v.currentTime = target
+      }
+      // upright video in a wide frame: a soft copy fills the sides
+      if (pic && blurFit && backRef.current && v.videoWidth) {
+        const c = backRef.current, g = c.getContext('2d')
+        const s = Math.max(c.width / v.videoWidth, c.height / v.videoHeight)
+        g?.drawImage(v, (c.width - v.videoWidth * s) / 2, (c.height - v.videoHeight * s) / 2, v.videoWidth * s, v.videoHeight * s)
       }
     }
   })
@@ -342,6 +358,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
       <AudioMeter ctx={getCtx} playing={playing} />
       <div ref={frameRef} className="frame" style={{ width: frame.w, height: frame.h }}>
         <ColorFixDefs fixes={colorFixes} />
+        {blurFit && <canvas ref={backRef} width={96} height={Math.round(96 / aspectRatio(timeline.aspect))} className="frame-back" style={{ filter: `blur(${Math.round(frame.w / 45)}px) brightness(.8) ${resolved?.color ? 'url(#cf-now) ' : ''}${colorFilter(timeline.color)}` }} />}
         {usedAssets.map((a: MediaAsset) => a.hasVideo === false ? (
           <audio key={a.id} ref={(el) => { if (el) videos.current.set(a.id, el as unknown as HTMLVideoElement); else videos.current.delete(a.id) }} src={playUrl(a)} preload="auto" />
         ) : (
@@ -357,10 +374,12 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
             style={{
               opacity: resolved?.asset.id === a.id && resolved.time >= 0 ? 1 : 0,
               transform: `${shake}scale(${zoom * (shaking ? 1.04 : 1)})`,
-              filter: `${colorFixes.some(([id]) => id === a.id) ? `url(#cf-${a.id}) ` : ''}${colorFilter(timeline.color)}`,
+              filter: `${resolved?.color && resolved.asset.id === a.id ? 'url(#cf-now) ' : ''}${colorFilter(timeline.color)}`,
+              objectFit: blurFit && resolved?.asset.id === a.id ? 'contain' : 'cover',
             }}
           />
         ))}
+        {clip && (clip.fadeIn || clip.fadeOut) ? <div className="overlay-flash" style={{ background: '#000', opacity: 1 - Math.min(clip.fadeIn ? clamp01((playhead - clip.start) / clip.fadeIn) : 1, clip.fadeOut ? clamp01((clip.start + clip.duration - playhead) / clip.fadeOut) : 1) }} /> : null}
         {!clip && <div className="frame-empty">{v1?.items.length ? '' : 'Drop your videos anywhere to start'}</div>}
         {overlays.map((it) =>
           it.type === 'text' ? <TextOverlay key={it.id} it={it} t={playhead} frameH={frame.h} frameW={frame.w} />

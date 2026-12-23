@@ -87,7 +87,11 @@ export function resolveSource(clip: Pick<ClipItem, "assetId" | "multicamId" | "a
 }
 
 /** Where a clip's sound comes from: the group's main audio angle when one is set, else the clip's own source. */
-export function resolveAudio(clip: Pick<ClipItem, "assetId" | "multicamId" | "angle">, t: number, ctx: Ctx): (Resolved & { angle?: number }) | null {
+export function resolveAudio(clip: Pick<ClipItem, "assetId" | "multicamId" | "angle" | "sound">, t: number, ctx: Ctx): (Resolved & { angle?: number }) | null {
+  if (clip.sound) {
+    const asset = ctx.media.find((m) => m.id === clip.sound!.assetId);
+    return asset ? { asset, time: t + clip.sound.offset } : null;
+  }
   if (clip.assetId) {
     const asset = ctx.media.find((m) => m.id === clip.assetId);
     return asset ? { asset, time: t } : null;
@@ -123,6 +127,7 @@ export function sourceDuration(clip: Pick<ClipItem, "assetId" | "multicamId">, c
 }
 
 export function sourceTranscript(clip: ClipItem, ctx: Ctx): { transcript?: Transcript; shift: number } {
+  if (clip.sound) return { transcript: ctx.media.find((m) => m.id === clip.sound!.assetId)?.transcript, shift: -clip.sound.offset };
   if (clip.assetId) return { transcript: ctx.media.find((m) => m.id === clip.assetId)?.transcript, shift: 0 };
   const g = ctx.multicams.find((m) => m.id === clip.multicamId);
   if (!g) return { shift: 0 };

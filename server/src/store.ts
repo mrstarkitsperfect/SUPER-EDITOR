@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type {
@@ -14,6 +15,9 @@ export const DIRS = {
   sfx: path.join(DATA_DIR, "sfx"),
   tmp: path.join(DATA_DIR, "tmp"),
   previews: path.join(DATA_DIR, "previews"),
+  /** Finished pieces of exports, so a re-export only renders what changed and a stopped export picks up where it was. */
+  render: path.join(DATA_DIR, "render"),
+  models: path.join(DATA_DIR, "models"),
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
@@ -31,19 +35,36 @@ export interface DB {
 const DB_FILE = path.join(DATA_DIR, "db.json");
 const empty: DB = { media: [], presets: [], multicams: [], timeline: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 }, storage: { clearCacheAfterExport: true, linkByDefault: true } };
 
-export const db: DB = fs.existsSync(DB_FILE)
-  ? { ...empty, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }
-  : structuredClone(empty);
+/** The project file, or its last good copy if the PC lost power while it was being written. */
+function load(): DB {
+  for (const f of [DB_FILE, DB_FILE + ".bak"]) {
+    if (!fs.existsSync(f)) continue;
+    try { return { ...structuredClone(empty), ...JSON.parse(fs.readFileSync(f, "utf8")) }; }
+    catch (e) {
+      console.error(`Couldn't read ${f}: ${(e as Error).message}`);
+      fs.copyFileSync(f, `${f}.damaged-${Date.now()}`);
+    }
+  }
+  return structuredClone(empty);
+}
+export const db: DB = load();
 
 let saveTimer: NodeJS.Timeout | null = null;
+let lastBackup = 0;
+function writeNow() {
+  saveTimer = null;
+  fs.writeFileSync(DB_FILE + ".tmp", JSON.stringify(db));
+  if (Date.now() - lastBackup > 60_000 && fs.existsSync(DB_FILE)) { fs.copyFileSync(DB_FILE, DB_FILE + ".bak"); lastBackup = Date.now(); }
+  fs.renameSync(DB_FILE + ".tmp", DB_FILE);
+}
 export function save() {
   if (saveTimer) return;
   saveTimer = setTimeout(() => {
-    saveTimer = null;
-    fs.writeFileSync(DB_FILE + ".tmp", JSON.stringify(db, null, 1));
-    fs.renameSync(DB_FILE + ".tmp", DB_FILE);
+    // Windows can briefly lock the file (antivirus, backup tools): try again shortly instead of losing the save
+    try { writeNow(); } catch (e) { console.warn("save:", (e as Error).message); setTimeout(save, 1000); }
   }, 200);
 }
+process.on("exit", () => { if (saveTimer) { clearTimeout(saveTimer); try { writeNow(); } catch { /* best effort */ } } });
 
 export const id = (prefix: string) => `${prefix}_${randomUUID().slice(0, 8)}`;
 
@@ -62,16 +83,34 @@ export function assetPath(a: MediaAsset) {
 
 // ---- jobs ----
 const jobs = new Map<string, Job>();
-export function startJob<T>(kind: string, fn: (update: (p: number, msg: string) => void) => Promise<T>, label?: string): Job<T> {
-  const job: Job<T> = { id: id("job"), kind, status: "running", progress: 0, message: "Starting", label, startedAt: Date.now() };
+
+/** Heavy work waits its turn, so importing 200 clips doesn't start 200 ffmpegs at once. */
+const LANES: Record<string, { max: number; running: number; waiting: (() => void)[] }> = {
+  media: { max: Math.max(1, Math.min(3, Math.floor(os.cpus().length / 4))), running: 0, waiting: [] },
+  speech: { max: 1, running: 0, waiting: [] },
+  export: { max: 1, running: 0, waiting: [] },
+};
+async function inLane<T>(lane: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const l = lane ? LANES[lane] : undefined;
+  if (!l) return fn();
+  if (l.running >= l.max) await new Promise<void>((r) => l.waiting.push(r)); // the finishing job hands over its slot
+  else l.running++;
+  try { return await fn(); } finally {
+    const next = l.waiting.shift();
+    if (next) next(); else l.running--;
+  }
+}
+
+export function startJob<T>(kind: string, fn: (update: (p: number, msg: string) => void) => Promise<T>, label?: string, lane?: string): Job<T> {
+  const job: Job<T> = { id: id("job"), kind, status: "running", progress: 0, message: lane ? "Waiting its turn" : "Starting", label, startedAt: Date.now() };
   jobs.set(job.id, job);
-  // keep the 60 most recent
-  if (jobs.size > 60) jobs.delete(jobs.keys().next().value!);
+  // keep the most recent, but never forget one that is still going
+  if (jobs.size > 80) for (const [k, j] of jobs) { if (jobs.size <= 80) break; if (j.status !== "running" && Date.now() - (j.endedAt ?? 0) > 60_000) jobs.delete(k); }
   const update = (p: number, msg: string) => {
     job.progress = Math.max(job.progress, Math.min(1, p));
     job.message = msg;
   };
-  fn(update)
+  inLane(lane, () => { job.message = "Starting"; job.startedAt = Date.now(); return fn(update); })
     .then((r) => {
       job.result = r;
       job.status = "done";

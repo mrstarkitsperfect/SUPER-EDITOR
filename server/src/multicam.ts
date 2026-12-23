@@ -15,7 +15,7 @@ async function identify(assets: MediaAsset[]) {
     if (a.device !== undefined) continue;
     const st = await startStamp(assetPath(a)).catch(() => ({} as { created?: number; device?: string }));
     a.device = st.device ?? "";
-    if (st.created != null) a.recordedAt = st.created;
+    if (st.created != null) { a.recordedAt = st.created; a.recordedFrom = "camera"; }
   }
 }
 
@@ -101,7 +101,7 @@ async function syncInto(g: MulticamGroup, media: MediaAsset[], files: MediaAsset
   const fixed = new Map(placed.map((c, i) => [i, c.offset] as const));
   const s = await syncAngles(all, method, {
     thorough, onProgress, fixed: fixed.size ? fixed : undefined,
-    camera: all.map(cameraKey), created: all.map((a) => a.recordedAt),
+    camera: all.map(cameraKey), created: all.map((a) => (a.recordedFrom && a.recordedFrom !== "camera" ? undefined : a.recordedAt)),
   });
   g.clipConfidence = { ...(g.clipConfidence ?? {}) };
   files.forEach((f, k) => { g.clipConfidence![f.id] = s.confidence[placed.length + k]; });

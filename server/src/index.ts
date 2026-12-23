@@ -15,6 +15,8 @@ import { confirmBoundsWithAI, proposeBounds, type PodcastBounds } from "./podcas
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
 import { ensureSfx } from "./sfx.ts";
+import { formatIn, playbook } from "./formats.ts";
+import { makeStory } from "./story.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
 import { DATA_DIR, db, DIRS, assetPath, getJob, id, listJobs, save, startJob, urlFor } from "./store.ts";
 import { learnStyle } from "./style.ts";
@@ -22,7 +24,7 @@ import { DEFAULT_DNA } from "./editor.ts";
 import { seedBuiltins } from "./builtins.ts";
 import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
-import { MEDIA_EXT, clearCache, deleteExport, listDir, makePreview, moveOriginals, relink, shrinkAsset, storageReport } from "./storage.ts";
+import { MEDIA_EXT, clearCache, deleteExport, listDir, makePreview, mediaUnder, moveOriginals, relink, shrinkAsset, storageReport } from "./storage.ts";
 
 const app = express();
 app.use(cors());
@@ -90,26 +92,47 @@ app.get("/api/jobs/:id", (req, res) => {
 });
 
 // ---------- media ----------
-async function ingest(file: string, name: string): Promise<MediaAsset> {
-  const info = await probe(file);
-  const aid = path.basename(file, path.extname(file));
+async function ingest(file: string, name: string, linked = false): Promise<MediaAsset> {
+  const info = await probe(file, name);
+  const aid = linked ? id("m") : path.basename(file, path.extname(file));
   const thumbFile = path.join(DIRS.thumbs, `${aid}.jpg`);
-  if (info.hasVideo) await thumbnail(file, thumbFile, Math.min(1, info.duration / 3));
+  if (info.hasVideo) await thumbnail(file, thumbFile, Math.min(1, info.duration / 3), info.hdr);
   else await waveformThumb(file, thumbFile);
-  return { id: aid, name, url: urlFor(file), thumb: urlFor(thumbFile), ...info, createdAt: Date.now() };
+  return {
+    id: aid, name, url: linked ? `/files/ext/${aid}` : urlFor(file), thumb: urlFor(thumbFile), ...info, createdAt: Date.now(),
+    ...(linked ? { srcPath: file, folder: path.basename(path.dirname(file)) } : {}),
+  };
 }
 
 function analyzeJob(asset: MediaAsset) {
   const job = startJob("analyze", async (update) => {
-    asset.analysis = await analyze(assetPath(asset), asset.duration, asset.hasAudio, update, asset.hasVideo !== false);
-    save();
-    if (transcriptionEnabled() && asset.hasAudio && !asset.transcript) {
-      update(0.92, "Transcribing");
-      try { asset.transcript = await transcribe(assetPath(asset)); save(); } catch (e) { console.warn("transcribe:", (e as Error).message); }
+    // heavy phone and camera files get their light copy first; studying that is many times quicker than the original
+    let file = assetPath(asset), from = 0;
+    if (asset.hasVideo !== false && !asset.preview && needsPreview(asset, asset.srcPath ?? asset.name)) {
+      try { await makePreview(asset, (p, m) => update(p * 0.6, m)); save(); from = 0.6; } catch (e) { console.warn("preview:", (e as Error).message); } finally { previewJobs.delete(asset.id); }
     }
+    const light = path.join(DIRS.previews, `${asset.id}.mp4`);
+    if (asset.preview && fs.existsSync(light)) file = light;
+    asset.analysis = await analyze(file, asset.duration, asset.hasAudio, (p, m) => update(from + p * (1 - from), m), asset.hasVideo !== false);
+    save();
+    // the words come in their own queue, so every clip is ready to edit before the slower listening starts
+    if (transcriptionEnabled() && asset.hasAudio && !asset.transcript && asset.analysis.loudness != null && asset.analysis.loudness > -60) transcribeJob(asset);
     return asset;
-  });
-  job.label = asset.name;
+  }, asset.name, "media");
+  if (asset.hasVideo !== false && !asset.preview && needsPreview(asset, asset.srcPath ?? asset.name)) previewJobs.set(asset.id, job.id);
+  return job;
+}
+
+const transcribeJobs = new Map<string, string>();
+function transcribeJob(asset: MediaAsset) {
+  const j = transcribeJobs.has(asset.id) ? getJob(transcribeJobs.get(asset.id)!) : undefined;
+  if (j?.status === "running") return j;
+  const job = startJob("transcribe", async (u) => {
+    if (!db.media.includes(asset)) return { id: asset.id };
+    try { asset.transcript = await transcribe(assetPath(asset), u); save(); } finally { transcribeJobs.delete(asset.id); }
+    return { id: asset.id };
+  }, asset.name, "speech");
+  transcribeJobs.set(asset.id, job.id);
   return job;
 }
 
@@ -123,7 +146,6 @@ app.post("/api/media", upload.array("files", 20), wrap(async (req, res) => {
       const asset = await ingest(f.path, f.originalname);
       db.media.push(asset);
       out.push({ asset, jobId: analyzeJob(asset).id });
-      if (needsPreview(asset, f.originalname)) previewJob(asset);
     } catch (e) {
       fs.rmSync(f.path, { force: true });
       const msg = (e as Error).message;
@@ -153,27 +175,36 @@ app.post("/api/media/analyze-all", wrap((_req, res) => {
 app.get("/api/fs", localOnly, wrap((req, res) => {
   res.json(listDir(typeof req.query.path === "string" && req.query.path ? req.query.path : undefined));
 }));
-app.post("/api/media/link", localOnly, wrap(async (req, res) => {
-  const paths = ((req.body?.paths ?? []) as string[]).filter((p) => typeof p === "string");
+/** Links files, or every video in a folder, right where they are. One bad file doesn't stop the rest. */
+app.post("/api/media/link", localOnly, wrap((req, res) => {
+  const paths = ((req.body?.paths ?? []) as string[]).filter((p) => typeof p === "string").map((p) => path.resolve(p.trim().replace(/^"(.*)"$/, "$1")));
   if (!paths.length) throw new Error("Pick at least one file");
-  const out: { asset: MediaAsset; jobId: string }[] = [];
+  const files: string[] = [];
   for (const p of paths) {
-    const file = path.resolve(p);
-    if (!MEDIA_EXT.test(file) || !fs.existsSync(file)) throw new Error(`${path.basename(file)} isn't a video or audio file`);
-    const existing = db.media.find((m) => m.srcPath === file);
-    if (existing) { out.push({ asset: existing, jobId: "" }); continue; }
-    const aid = id("m");
-    const info = await probe(file);
-    const thumbFile = path.join(DIRS.thumbs, `${aid}.jpg`);
-    if (info.hasVideo) await thumbnail(file, thumbFile, Math.min(1, info.duration / 3));
-    else await waveformThumb(file, thumbFile);
-    const asset: MediaAsset = { id: aid, name: path.basename(file), url: `/files/ext/${aid}`, srcPath: file, thumb: urlFor(thumbFile), ...info, createdAt: Date.now() };
-    db.media.push(asset);
-    out.push({ asset, jobId: analyzeJob(asset).id });
-    if (needsPreview(asset, file)) previewJob(asset);
+    if (!fs.existsSync(p)) throw new Error(`${p} doesn't exist`);
+    if (fs.statSync(p).isDirectory()) files.push(...mediaUnder(p));
+    else if (MEDIA_EXT.test(p)) files.push(p);
+    else throw new Error(`${path.basename(p)} isn't a video or audio file`);
   }
-  save();
-  res.json(out);
+  if (!files.length) throw new Error("There are no videos or audio files in that folder");
+  const job = startJob("import", async (u) => {
+    const added: string[] = [], failed: { name: string; why: string }[] = [];
+    let next = 0, done = 0;
+    const one = async (file: string) => {
+      if (db.media.some((m) => m.srcPath === file)) return;
+      try {
+        const asset = await ingest(file, path.basename(file), true);
+        if (!(asset.duration > 0)) throw new Error("it has no length, so it is probably incomplete");
+        db.media.push(asset);
+        added.push(asset.id);
+        analyzeJob(asset);
+        save();
+      } catch (e) { failed.push({ name: path.basename(file), why: /ffprobe failed|Invalid data|moov atom/i.test((e as Error).message) ? "it isn't readable (incomplete, or still syncing from OneDrive or iCloud)" : (e as Error).message }); }
+    };
+    await Promise.all(Array.from({ length: 3 }, async () => { while (next < files.length) { const f = files[next++]; await one(f); u(++done / files.length, `Linked ${done} of ${files.length}`); } }));
+    return { added, failed, total: files.length };
+  }, files.length === 1 ? path.basename(files[0]) : `${files.length} files`);
+  res.json({ jobId: job.id });
 }));
 app.post("/api/media/:id/relink", localOnly, wrap(async (req, res) => {
   const a = db.media.find((m) => m.id === req.params.id);
@@ -225,7 +256,7 @@ function previewJob(a: MediaAsset) {
   if (j && j.status === "running") return j;
   const job = startJob("preview", async (u) => {
     try { await makePreview(a, u); save(); return a; } finally { previewJobs.delete(a.id); }
-  }, `Preview of ${a.name}`);
+  }, `Preview of ${a.name}`, "media");
   previewJobs.set(a.id, job.id);
   return job;
 }
@@ -249,15 +280,20 @@ app.post("/api/media/:id/analyze", wrap((req, res) => {
 app.post("/api/media/:id/transcribe", wrap((req, res) => {
   const a = db.media.find((m) => m.id === req.params.id);
   if (!a) throw new Error("No such media");
-  const job = startJob("transcribe", async (u) => {
-    u(0.2, "Transcribing");
-    a.transcript = await transcribe(assetPath(a));
-    if (db.timeline) buildCaptionCues(db.timeline, ctx());
-    save();
-    return a;
-  });
-  job.label = a.name;
-  res.json({ jobId: job.id });
+  res.json({ jobId: transcribeJob(a).id });
+}));
+
+/** Tell the story editor what a clip is, or who is in it. */
+app.put("/api/media/:id/story", wrap((req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a) throw new Error("No such media");
+  const kind = req.body?.kind;
+  if (kind === null) { delete a.story; save(); res.json(a); return; }
+  if (!["confessional", "scene", "visual", "unusable"].includes(kind)) throw new Error("Unknown kind of clip");
+  const people = Array.isArray(req.body?.people) ? (req.body.people as unknown[]).map((x) => String(x).trim().slice(0, 40)).filter(Boolean).slice(0, 6) : a.story?.people ?? [];
+  a.story = { summary: "", moments: [], ...a.story, kind, people, by: "you" };
+  save();
+  res.json(a);
 }));
 
 app.delete("/api/media/:id", wrap((req, res) => {
@@ -569,6 +605,20 @@ app.post("/api/prompt", wrap((req, res) => {
   if (!body.prompt?.trim()) throw new Error("Describe your editing idea first");
   const tl = body.timeline ?? db.timeline!;
   const selected = body.selectedItemIds ?? [];
+  // "make this reality style": a whole-show request, not a change to the current cut
+  const book = formatIn(body.prompt);
+  const whole = !tl.tracks.find((t) => t.id === "V1")?.items.length || /\b(make|turn|edit|cut|create|build|give|do|put)\b/i.test(body.prompt) && /\b(this|it|these|all|everything|footage|clips|videos?|movie|show|episode|style|trip)\b/i.test(body.prompt);
+  if (book && whole && !selected.length && db.media.length) {
+    const job = startJob("prompt", async (u) => {
+      await settled(db.media, u);
+      const r = await makeStory(db.media, book, { brief: body.prompt, seconds: lengthIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : undefined }, ctx(), u);
+      db.timeline = r.timeline;
+      save();
+      return r;
+    }, `${book.name} · ${body.prompt.slice(0, 40)}`);
+    res.json({ jobId: job.id });
+    return;
+  }
   const job = startJob("prompt", async (u) => {
     let frame: { jpeg: Buffer; time: number } | undefined;
     if (aiEnabled()) {
@@ -587,6 +637,23 @@ app.post("/api/prompt", wrap((req, res) => {
   job.label = body.prompt.slice(0, 60);
   res.json({ jobId: job.id });
 }));
+
+/** Waits until everything a story edit needs is in: studying and transcripts still running for these files. */
+async function settled(assets: MediaAsset[], u: (p: number, m: string) => void) {
+  for (;;) {
+    const busy = new Set(listJobs().filter((j) => j.status === "running" && (j.kind === "analyze" || j.kind === "transcribe")).map((j) => j.label));
+    const study = assets.filter((a) => !a.analysis && busy.has(a.name)).length;
+    const hear = assets.filter((a) => a.analysis && !a.transcript && transcribeJobs.has(a.id)).length;
+    if (!study && !hear) return;
+    u(0.02, study ? `Waiting for ${study} of ${assets.length} clips to be studied` : `Writing down what's said: ${hear} clip${hear === 1 ? "" : "s"} to go`);
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+/** "10 minute", "45 sec": the length asked for in a sentence. */
+function lengthIn(text?: string): number | null {
+  const m = /(\d+(?:\.\d+)?)\s*-?\s*(min|sec|hour)/i.exec(text ?? "");
+  return m ? Number(m[1]) * ({ min: 60, sec: 1, hour: 3600 } as Record<string, number>)[m[2].toLowerCase()] : null;
+}
 
 /** No style picked: cut the way the user has been cutting (learned from approved edits), else like a careful human editor. */
 function defaultParams(): PlanParams {
@@ -607,11 +674,25 @@ function defaultParams(): PlanParams {
  * then applies a saved style or a clean default, optional captions, format and length cap.
  */
 app.post("/api/autoedit", wrap((req, res) => {
-  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | "podcast" | "standard"; tightenSilence?: boolean };
+  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | "podcast" | "standard" | "reality" | "documentary" | "vlog"; tightenSilence?: boolean; title?: string; cast?: string };
   const preset = body.presetId ? db.presets.find((p) => p.id === body.presetId) : undefined;
   if (body.presetId && !preset) throw new Error("That style no longer exists");
   const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.map((m) => m.id));
   if (!wanted.size) throw new Error("Import some footage first");
+  // "reality style" typed anywhere, or picked: the story editor builds it from all the footage
+  const book = playbook(body.mode) ?? (body.mode === undefined || body.mode === "auto" ? formatIn(body.prompt) : undefined);
+  if (book) {
+    const assets = db.media.filter((m) => wanted.has(m.id));
+    const job = startJob("autoedit", async (u) => {
+      await settled(assets, u);
+      const r = await makeStory(assets, book, { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) ? null : lengthIn(body.prompt)), aspect: body.aspect, captions: body.captions }, ctx(), u);
+      db.timeline = r.timeline;
+      save();
+      return r;
+    }, `Auto edit · ${book.name}`);
+    res.json({ jobId: job.id });
+    return;
+  }
   const job = startJob("autoedit", async (u) => {
     u(0.1, "Laying out your footage");
     const tl = emptyTimeline();
@@ -662,7 +743,7 @@ app.post("/api/autoedit", wrap((req, res) => {
     const explanation = applyStyle(tl, params, ctx(), bounds);
     if (preset) { tl.appliedPresetId = preset.id; explanation.unshift(`Used your "${preset.name}" style.`); }
     buildCaptionCues(tl, ctx());
-    if (params.captions.style !== "none" && !tl.captionCues?.length) explanation.push(transcriptionEnabled() ? "Captions turn on once the clips finish transcribing." : "Captions need transcription (ELEVENLABS_API_KEY).");
+    if (params.captions.style !== "none" && !tl.captionCues?.length) explanation.push(transcriptionEnabled() ? "Captions turn on once the clips finish transcribing." : "Captions need transcripts. Run npm run setup again to get the free speech engine.");
     let result = { timeline: tl, explanation, usedAI: false };
     // Pacing, format and color are already applied above; only run the recipe steps that add things (text, sounds, effects).
     const adds = /text|title|counter|ding|whoosh|pop sound|boom|riser|flash|sweep|glow|spotlight|shake|#\d|step \d|badge/i;
@@ -732,11 +813,10 @@ app.post("/api/export", wrap((req, res) => {
   const tl = timeline ?? db.timeline!;
   buildCaptionCues(tl, ctx()); // captions follow the edit as it is now, never stale cues
   const job = startJob("export", async (u) => {
-    const file = await renderTimeline(tl, ctx(), { height, range }, u);
-    if (db.storage.clearCacheAfterExport) { try { clearCache(); } catch (e) { console.warn("clear cache:", (e as Error).message); } }
-    return { url: urlFor(file), name: path.basename(file) };
-  });
-  job.label = "Export";
+    const r = await renderTimeline(tl, ctx(), { height, range }, u);
+    if (db.storage.clearCacheAfterExport) { try { clearCache(true); } catch (e) { console.warn("clear cache:", (e as Error).message); } }
+    return { url: urlFor(r.file), name: path.basename(r.file), duration: r.duration, bytes: fs.statSync(r.file).size, notes: r.notes };
+  }, "Export", "export");
   res.json({ jobId: job.id });
 }));
 app.get("/api/exports", (_req, res) => {
@@ -812,16 +892,21 @@ process.on("unhandledRejection", (e) => console.error("Unexpected rejection (ser
 
 startScheduler();
 
-/** Files imported before codecs were recorded: check them once, and make previews for any the browser can't show. */
+/** Files imported by an older version: look up when they were filmed and their color format once, and make previews for any the browser can't show. */
 void (async () => {
-  for (const a of db.media.filter((m) => m.hasVideo !== false && !m.codec && !m.preview)) {
+  for (const a of db.media.filter((m) => m.recordedFrom === undefined)) {
     const file = assetPath(a);
     if (!fs.existsSync(file)) continue;
     try {
-      const info = await probe(file);
-      a.codec = info.codec; a.pixFmt = info.pixFmt;
+      const info = await probe(file, a.name);
+      const wasHdr = a.hdr;
+      a.codec = info.codec; a.pixFmt = info.pixFmt; a.recordedAt = info.recordedAt; a.recordedFrom = info.recordedFrom ?? "file";
+      if (info.hdr) a.hdr = info.hdr;
+      if (info.sdMatrix) a.sdMatrix = true;
+      if (a.srcPath) a.folder = path.basename(path.dirname(a.srcPath));
       save();
-      if (needsPreview(a, a.srcPath ?? a.name)) {
+      // previews made before HDR was handled look washed out
+      if (needsPreview(a, a.srcPath ?? a.name) && (!a.preview || (a.hdr && !wasHdr))) {
         const j = previewJob(a);
         while (j.status === "running") await new Promise((r) => setTimeout(r, 1000));
       }
