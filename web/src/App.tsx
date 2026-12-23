@@ -11,6 +11,8 @@ import { MediaBin } from './components/MediaBin'
 import { MulticamStrip } from './components/MulticamStrip'
 import { Preview } from './components/Preview'
 import { PromptBox } from './components/PromptBox'
+import { TalkLive, type TalkLine } from './components/TalkLive'
+import { findSaid, understand } from './talk'
 import { bytes, FileBrowser, StoragePanel } from './components/Storage'
 import { Icon } from './components/Icon'
 import { TimelineView, type Tool } from './components/TimelineView'
@@ -19,7 +21,7 @@ import { allIds, closeGaps, copyItems, duplicateItems, editPoints, FRAME, nudge,
 import { ClipsPage } from './pages/ClipsPage'
 import { SchedulePage } from './pages/SchedulePage'
 import { StylesPage } from './pages/StylesPage'
-import { deleteItems, duration, ensureTrack, findItem, fmt, itemAt, mainAngleOf, splitAt, uid } from './timeline'
+import { deleteItems, duration, ensureTrack, findItem, fmt, itemAt, mainAngleOf, splitAt, timelineWords, uid } from './timeline'
 
 type Tab = 'edit' | 'clips' | 'styles' | 'schedule'
 interface Toast { id: number; msg: string; kind: 'error' | 'ok' | 'info' }
@@ -270,6 +272,7 @@ export default function App() {
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   keyRef.current = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement)?.tagName
+    if (e.key === 'Escape' && talking) setTalking(false)
     if (tab !== 'edit' || mcEditId || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return
     const mod = e.metaKey || e.ctrlKey
     const k = e.key.toLowerCase()
@@ -430,6 +433,7 @@ export default function App() {
       setPlayhead(0)
       setSelected([])
       setHistory((h) => [...h.slice(-5), { prompt: o.prompt ?? 'Auto edit', explanation: r.explanation }])
+      return r.explanation[0] ?? 'Done'
     } catch (e) {
       notify((e as Error).message, 'error')
     } finally {
@@ -441,8 +445,7 @@ export default function App() {
     if (!tl) return
     if (timelineEmpty && state?.media.length) {
       const looksLikeAuto = /^auto edit/i.test(prompt)
-      await runAutoEdit({ presetId, maxDuration: null, captions: !!state.capabilities.transcription && /caption|subtitle|tiktok|reels|shorts/i.test(prompt), prompt: looksLikeAuto ? undefined : prompt })
-      return
+      return runAutoEdit({ presetId, maxDuration: null, captions: !!state.capabilities.transcription && /caption|subtitle|tiktok|reels|shorts/i.test(prompt), prompt: looksLikeAuto ? undefined : prompt })
     }
     setPromptBusy('Sending')
     setPromptResult(null)
@@ -454,12 +457,98 @@ export default function App() {
       setHistory((h) => [...h.slice(-5), { prompt, explanation: r.explanation }])
       setRegions([])
       setDrawing(false)
+      return r.explanation[0] ?? 'Done'
     } catch (e) {
       notify((e as Error).message, 'error')
     } finally {
       setPromptBusy(null)
     }
   }
+
+  // ---------- talk to edit ----------
+  const [talking, setTalking] = useState(false)
+  const [talkLines, setTalkLines] = useState<TalkLine[]>([])
+  const talkId = useRef(0)
+  /** Said while something else is running: done in order once it finishes, so nothing gets overwritten. */
+  const talkQueue = useRef<{ raw: string; id: number }[]>([])
+  const talkConfirm = useRef<{ text: string; run: () => void } | null>(null)
+  const talkBusy = useRef(false)
+  const line = (id: number, heard: string, reply: string, st: TalkLine['state'] = 'done') =>
+    setTalkLines((l) => (l.some((x) => x.id === id) ? l.map((x) => (x.id === id ? { ...x, reply, state: st } : x)) : [...l.slice(-20), { id, heard, reply, state: st }]))
+
+  const onSay = (raw: string, again?: number) => {
+    if (!tl || !state) return
+    const c = understand(raw, playing)
+    if (!c) return
+    const id = again ?? ++talkId.current
+    const tell = (reply: string, st?: TalkLine['state']) => line(id, raw, reply, st)
+    const held = talkConfirm.current
+    if (held && c.do === 'yes') { talkConfirm.current = null; tell('Okay, doing it'); held.run(); return }
+    if (held && (c.do === 'no' || c.do === 'cancel')) { talkConfirm.current = null; tell('Left as it was'); return }
+    if (c.do === 'yes' || c.do === 'no') return
+    talkConfirm.current = null
+
+    // moving around always works, even while an edit is being made
+    const go = (t: number, reply: string) => { setPlaying(false); setPlayhead(Math.max(0, Math.min(duration(tl), t))); tell(reply) }
+    if (c.do === 'pause') { setPlaying(false); tell('Paused'); return }
+    if (c.do === 'play') { setPlaying(true); tell('Playing'); return }
+    if (c.do === 'sleep') { setTalking(false); return }
+    if (c.do === 'goto') { go(c.at, `At ${fmt(c.at, false)}`); return }
+    if (c.do === 'end') { go(duration(tl), 'At the end'); return }
+    if (c.do === 'move') { go(playhead + c.by, `${c.by > 0 ? 'Forward' : 'Back'} ${Math.abs(c.by)} seconds`); return }
+    if (c.do === 'cut') {
+      const cuts = (v1?.items ?? []).map((i) => i.start).sort((a, b) => a - b)
+      const t = c.dir > 0 ? cuts.find((x) => x > playhead + 0.02) : [...cuts].reverse().find((x) => x < playhead - 0.02)
+      if (t == null) tell(c.dir > 0 ? 'This is the last one' : 'This is the first one', 'miss'); else go(t, c.dir > 0 ? 'Next cut' : 'Previous cut')
+      return
+    }
+    if (c.do === 'find') {
+      const t = findSaid(timelineWords(tl, sources), c.words, playhead)
+      if (t == null) tell(`Couldn't find "${c.words}" in this edit`, 'miss'); else go(t - 0.1, `Found it at ${fmt(t, false)}`)
+      return
+    }
+    if (c.do === 'cancel') { const n = talkQueue.current.length; talkQueue.current.forEach((q) => line(q.id, q.raw, 'Dropped', 'miss')); talkQueue.current = []; tell(n ? 'Dropped what was waiting' : promptBusy ? 'This one is already running. Say "undo" when it lands' : 'Nothing was waiting'); return }
+
+    if (promptBusy || talkBusy.current) { talkQueue.current.push({ raw, id }); tell('Next, after this one', 'working'); return }
+    if (c.do === 'undo') { undo(); tell('Undone'); return }
+    if (c.do === 'redo') { redo(); tell('Redone'); return }
+    if (c.do === 'ask') {
+      const run = () => { talkBusy.current = true; tell('Working on it', 'working'); void runPrompt(c.text).then((r) => { talkBusy.current = false; tell(r ?? "That didn't work", r ? 'done' : 'miss') }) }
+      if (c.big && !timelineEmpty) { talkConfirm.current = { text: c.text, run }; tell('That changes the whole edit. Say yes or no', 'ask') } else run()
+      return
+    }
+    // "this" is what's selected, or the shot on screen
+    const ids = selected.length ? selected : clipUnder ? [clipUnder.id] : []
+    if (c.do === 'title') {
+      const nid = uid()
+      editNow((d) => { ensureTrack(d, 'V2').items.push({ id: nid, type: 'text', start: Math.round(playhead * 100) / 100, duration: 3, text: c.text, position: 'center', size: 9, color: '#ffffff', bold: true, animIn: 'fade', animOut: 'fade' }) })
+      setSelected([nid]); tell(`Added "${c.text}"`); return
+    }
+    if (!ids.length) { tell('Nothing is selected and there is no shot here', 'miss'); return }
+    if (c.do === 'split') {
+      const inside = ids.some((i) => { const it = findItem(tl, i); return it && playhead > it.start + 0.03 && playhead < it.start + it.duration - 0.03 })
+      if (inside) { command('split', playhead, ids); tell('Cut') } else tell("There's already a cut here", 'miss')
+    } else if (c.do === 'delete') {
+      const run = () => { command('delete', playhead, ids); tell(ids.length > 1 ? `Deleted ${ids.length} items` : 'Deleted. Say undo to bring it back') }
+      if (ids.length > 3) { talkConfirm.current = { text: raw, run }; tell(`Delete ${ids.length} items? Say yes or no`, 'ask') } else run()
+    } else if (c.do === 'trim') tell(editNow((d) => trimToPlayhead(d, ids, playhead, c.side)) ? (c.side === 'start' ? 'Starts here now' : 'Ends here now') : "Couldn't trim here", undefined)
+    else if (c.do === 'pauses') { const n = editNow((d) => removePauses(d, ids, sources)); tell(n ? `Took out ${n} pause${n > 1 ? 's' : ''}` : 'No pauses long enough to cut', n ? 'done' : 'miss') }
+    else if (c.do === 'duplicate') { command('duplicate', playhead, ids); tell('Duplicated') }
+    else {
+      const what = c.do
+      editNow((d) => { for (const i of ids) { const it = findItem(d, i); if (!it) continue
+        if (what === 'zoom' && it.type === 'clip') it.zoom = Math.round(Math.max(1, Math.min(3, (it.zoom ?? 1) + c.by)) * 100) / 100
+        if ((it.type === 'clip' || it.type === 'audio' || it.type === 'sfx') && what !== 'zoom') it.volume = what === 'mute' ? 0 : Math.round(Math.max(0.05, Math.min(it.type === 'clip' ? 4 : 2, (it.volume ?? 1) * c.by)) * 100) / 100
+      } })
+      tell(what === 'mute' ? 'Muted' : what === 'zoom' ? (c.by > 0 ? 'Closer' : 'Wider') : c.by > 1 ? 'Louder' : 'Quieter')
+    }
+  }
+  // what was said during a long edit runs now, one after another
+  useEffect(() => {
+    if (promptBusy || talkBusy.current || !talkQueue.current.length) return
+    const t = setTimeout(() => { if (talkBusy.current) return; const q = talkQueue.current.shift(); if (q) onSay(q.raw, q.id) }, 60)
+    return () => clearTimeout(t)
+  })
 
   const applyPreset = async (presetId: string) => {
     setTab('edit')
@@ -718,7 +807,9 @@ export default function App() {
                 hasTranscript: state.media.some((m) => m.transcript),
                 copiedStyle: state.presets.find((p) => p.id === copiedStyleId) ?? null,
               }}
-              onSubmit={runPrompt}
+              onSubmit={(p, id) => void runPrompt(p, id)}
+              live={talking}
+              onLive={() => setTalking((t) => !t)}
               onAttach={upload}
               onAction={(a) => {
                 if (a === 'autoedit') void runAutoEdit({ maxDuration: null, captions: state.capabilities.transcription })
@@ -766,6 +857,7 @@ export default function App() {
       {autoOpen && (
         <AutoEdit modal media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
       )}
+      {talking && tab === 'edit' && <TalkLive lines={talkLines} playing={playing} onSay={(s) => onSay(s)} onClose={() => setTalking(false)} />}
       {exported && exportOpen && (
         <div className="modal" onClick={() => setExportOpen(false)}>
           <div className="modal-card export-done" onClick={(e) => e.stopPropagation()}>

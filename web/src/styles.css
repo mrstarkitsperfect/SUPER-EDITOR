@@ -627,3 +627,20 @@ button.icon-only { display: inline-grid; place-items: center; padding: 6px 8px; 
 .export-done li { display: flex; gap: 8px; font-size: 13px; }
 .export-done li button { flex: none; min-width: 58px; }
 .export-done li.warn { color: var(--sfx); }
+
+/* talk to edit */
+.chip.live { cursor: pointer; }
+.chip.live.on { border-color: var(--danger); color: var(--danger); }
+.talk { position: fixed; right: 16px; bottom: 290px; z-index: 40; width: min(340px, calc(100vw - 32px)); background: #14171d; border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 12px 40px rgba(0,0,0,.5); font-size: 13px; }
+.talk p { margin: 0; }
+.talk-head { display: flex; align-items: center; gap: 8px; }
+.talk-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--danger); animation: talk-pulse 1.6s infinite; }
+.talk-dot.off { background: var(--muted); animation: none; }
+.talk-line { display: flex; flex-direction: column; }
+.talk-line em { font-style: normal; color: var(--accent); font-size: 12px; }
+.talk-line.working em, .talk-line.ask em { color: var(--sfx); }
+.talk-line.miss em, .talk-line.now span { color: var(--muted); }
+.talk-trouble { color: var(--danger); }
+.talk-note { color: var(--muted); font-size: 11px; }
+@keyframes talk-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .talk-dot { animation: none; } }

@@ -106,6 +106,14 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
     window.addEventListener('mouseup', up)
   }
 
+  // keep the playhead on screen: turn the page when it runs off, or when something jumps to it
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const x = playhead * pps, view = el.clientWidth - HEADER_W
+    if (x < el.scrollLeft || x > el.scrollLeft + view - 8) el.scrollLeft = Math.max(0, x - view * 0.15)
+  }, [playhead]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // zoom: Ctrl + wheel, + / -, Shift+Z to fit
   const fit = () => setPps(clampPps(fitPps()))
   const fitRef = useRef(fit)

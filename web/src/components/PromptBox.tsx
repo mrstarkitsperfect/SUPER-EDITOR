@@ -21,6 +21,9 @@ interface Props {
   onSubmit: (prompt: string, presetId?: string) => void
   onAttach: (files: File[]) => void
   onAction: (a: 'autoedit' | 'undo' | 'paste-style') => void
+  /** Talk to edit: stays listening while you work. */
+  live: boolean
+  onLive: () => void
   drawing: boolean
   onToggleDraw: () => void
   onClearRegions: () => void
@@ -96,7 +99,7 @@ type SpeechRec = { lang: string; interimResults: boolean; continuous: boolean; s
 const SpeechCtor = (window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec }).SpeechRecognition
   ?? (window as unknown as { webkitSpeechRecognition?: new () => SpeechRec }).webkitSpeechRecognition
 
-export function PromptBox({ presets, busy, aiOn, result, ctx, onSubmit, onAttach, onAction, drawing, onToggleDraw, onClearRegions }: Props) {
+export function PromptBox({ presets, busy, aiOn, result, ctx, onSubmit, onAttach, onAction, live, onLive, drawing, onToggleDraw, onClearRegions }: Props) {
   const [text, setText] = useState('')
   const [presetId, setPresetId] = useState('')
   const [listening, setListening] = useState(false)
@@ -112,6 +115,7 @@ export function PromptBox({ presets, busy, aiOn, result, ctx, onSubmit, onAttach
 
   const toggleMic = () => {
     if (!SpeechCtor) return
+    if (live) onLive() // one microphone at a time
     if (recRef.current) { recRef.current.stop(); return }
     const rec = new SpeechCtor()
     rec.lang = navigator.language || 'en-US'
@@ -134,13 +138,15 @@ export function PromptBox({ presets, busy, aiOn, result, ctx, onSubmit, onAttach
     rec.start()
   }
 
+  const goLive = () => { if (!SpeechCtor) return; recRef.current?.stop(); onLive() }
+
   // "/" focuses the prompt, "M" talks to it (when not typing somewhere)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === '/') { e.preventDefault(); areaRef.current?.focus() }
-      else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleMic() }
+      else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); if (e.shiftKey) goLive(); else toggleMic() }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -179,6 +185,7 @@ export function PromptBox({ presets, busy, aiOn, result, ctx, onSubmit, onAttach
               <svg viewBox="0 0 20 20" width="16" height="16"><rect x="7" y="2" width="6" height="10" rx="3" fill="currentColor" /><path d="M4 9a6 6 0 0 0 12 0M10 15v3" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
             </button>
           )}
+          {SpeechCtor && <button className={`chip live ${live ? 'on' : ''}`} title="Keep talking while it edits: cut here, delete this, go to where she says… (Shift+M)" onClick={goLive}>{live ? 'Listening' : 'Talk to edit'}</button>}
           <button className={`icon region-btn ${drawing ? 'on' : ''}`} title="Draw boxes on the preview to point at things (e.g. which objects get a light sweep)" onClick={onToggleDraw}>
             <svg viewBox="0 0 20 20" width="16" height="16"><path d="M5 2v13h13M2 5h13v13" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
           </button>
