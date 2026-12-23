@@ -2,7 +2,7 @@ import type {
   ClipKind, ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, StorageReport, StorageSettings, FsEntry, SyncMethod, Timeline,
 } from '../../shared/types'
 
-export interface SfxInfo { id: string; label: string; duration: number; url: string }
+export interface SfxInfo { id: string; label: string; duration: number; url: string; about?: string }
 
 export interface AppState {
   media: MediaAsset[]
@@ -76,6 +76,7 @@ export const api = {
     return sendWithProgress<{ asset: MediaAsset; jobId: string }[]>('/api/media', fd, onProgress)
   },
   deleteMedia: (id: string) => req('DELETE', `/api/media/${id}`),
+  turn: (id: string) => req<MediaAsset>('POST', `/api/media/${id}/turn`, { degrees: 90 }),
   makePreview: (id: string) => req<{ jobId: string; asset: MediaAsset }>('POST', `/api/media/${id}/preview`, {}),
   transcribe: (id: string) => req<{ jobId: string }>('POST', `/api/media/${id}/transcribe`),
   learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }, onProgress?: (f: number) => void) => {
@@ -94,6 +95,9 @@ export const api = {
   updateMulticam: (id: string, patch: Partial<MulticamGroup>) => req<MulticamGroup>('PUT', `/api/multicam/${id}`, patch),
   matchColors: (id: string, ref?: number) => req<{ jobId: string }>('POST', `/api/multicam/${id}/color-match`, { ref }),
   deleteMulticam: (id: string) => req('DELETE', `/api/multicam/${id}`),
+  /** The edit without the footage, as a file to open elsewhere. */
+  saveEdit: (timeline: Timeline) => req<object>('POST', '/api/edit/save', { timeline }),
+  openEdit: (file: unknown) => req<{ timeline: Timeline; missing: string[] }>('POST', '/api/edit/open', file),
   saveTimeline: (tl: Timeline) => req('PUT', '/api/timeline', tl),
   append: (timeline: Timeline, src: { assetId?: string; multicamId?: string }) => req<Timeline>('POST', '/api/timeline/append', { timeline, ...src }),
   audioCheck: (timeline: Timeline) => req<AudioCheck>('POST', '/api/audio/check', { timeline }),

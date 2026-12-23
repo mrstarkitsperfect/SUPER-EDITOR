@@ -58,6 +58,7 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
+  const editFile = useRef<HTMLInputElement>(null)
   const [relinkId, setRelinkId] = useState<string | null>(null)
   const [mcEditId, setMcEditId] = useState<string | null>(null)
   // DaVinci-style multicam view: every angle large on the left, the program on the right
@@ -550,6 +551,24 @@ export default function App() {
     return () => clearTimeout(t)
   })
 
+  const saveEditFile = async () => {
+    if (!tl) return
+    try {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(await api.saveEdit(tl))], { type: 'application/json' }))
+      const a = Object.assign(document.createElement('a'), { href: url, download: `${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.edit.json` })
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+  const openEditFile = async (f: File) => {
+    try {
+      const r = await api.openEdit(JSON.parse(await f.text()))
+      replaceTimeline(r.timeline)
+      await refresh()
+      notify(r.missing.length ? `Opened, but ${r.missing.length} file${r.missing.length === 1 ? ' is' : 's are'} not in the media bin: ${r.missing.slice(0, 4).join(', ')}${r.missing.length > 4 ? '…' : ''}. Link them, then open the edit again.` : 'Edit opened. Undo brings the old one back.', r.missing.length ? 'error' : 'ok')
+    } catch (e) { notify(e instanceof SyntaxError ? "That file isn't an edit file" : (e as Error).message, 'error') }
+  }
+
   const applyPreset = async (presetId: string) => {
     setTab('edit')
     if (timelineEmpty) await runAutoEdit({ presetId, maxDuration: null, captions: !!state?.capabilities.transcription })
@@ -712,6 +731,9 @@ export default function App() {
           <button className="ghost icon-only" onClick={() => setStorageOpen(true)} title="Storage: free up disk space"><Icon name="storage" /></button>
           <button className="ghost" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">?</button>
           <button className="ghost" onClick={() => setAutoOpen({})} disabled={!state.media.length} title="Build the whole edit in one click (A)">⚡ Auto edit</button>
+          <button className="ghost" onClick={() => editFile.current?.click()} title="Open an edit file (.edit.json) made with this footage">Open edit</button>
+          <button className="ghost" onClick={() => void saveEditFile()} disabled={!duration(tl)} title="Save this edit as a small file, without the footage: a backup, or to open on another computer">Save edit</button>
+          <input ref={editFile} type="file" accept=".json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void openEditFile(f) }} />
           <button className="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)">↶</button>
           <button className="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)">↷</button>
           {exported && <a className="button ghost" href={exported.url} download={exported.name}>Download</a>}
@@ -751,6 +773,7 @@ export default function App() {
             linkFirst={state.storage?.linkByDefault ?? true}
             onAnalyzeAll={() => void analyzeAll()}
             onRelink={(id) => setRelinkId(id)}
+            onTurn={(id) => void api.turn(id).then(() => { notify('Turned to the right', 'ok'); void refresh() }).catch((e: Error) => notify(e.message, 'error'))}
             onKind={(id, kind) => void api.setStory(id, kind).then((a) => setState((st) => st && { ...st, media: st.media.map((m) => (m.id === id ? a : m)) })).catch((e: Error) => notify(e.message, 'error'))}
             onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
             onEditMulticam={setMcEditId}

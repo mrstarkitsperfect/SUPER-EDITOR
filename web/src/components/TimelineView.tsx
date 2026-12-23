@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipItem, Timeline, TimelineItem, Track } from '../../../shared/types'
 import { duration, fmt, resolveAudio, resolveClip, ripple, splitAt, type Sources } from '../timeline'
 import { moveInV1 } from '../edit'
+import { skipInto, speedOf } from '../../../shared/frame'
 import { Icon } from './Icon'
 
 export type Tool = 'select' | 'blade'
@@ -39,7 +40,7 @@ function clipThumb(it: ClipItem, src: Sources) {
   return resolveClip(it, it.start, src)?.asset.thumb
 }
 
-function Waveform({ it, src, width }: { it: Pick<ClipItem, 'assetId' | 'multicamId' | 'angle' | 'srcIn' | 'duration'>; src: Sources; width: number }) {
+function Waveform({ it, src, width }: { it: Pick<ClipItem, 'assetId' | 'multicamId' | 'angle' | 'srcIn' | 'duration' | 'sound' | 'speed'>; src: Sources; width: number }) {
   const path = useMemo(() => {
     if (width < 4) return ''
     // multicam: whichever file the sound comes from at each moment
@@ -197,7 +198,7 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
     if (!selected.includes(it.id)) onSelect([it.id])
     const x0 = e.clientX
     const y0 = e.clientY
-    const orig = { start: it.start, duration: it.duration, srcIn: it.type === 'clip' || it.type === 'audio' ? it.srcIn : 0 }
+    const orig = { start: it.start, duration: it.duration, srcIn: it.type === 'clip' || it.type === 'audio' ? it.srcIn : 0, sound: it.type === 'clip' ? it.sound : undefined }
     const starts = new Map(timeline.tracks.flatMap((t) => t.items.filter((i) => group.includes(i.id)).map((i) => [i.id, i.start] as const)))
     const groupStart = Math.min(...starts.values())
     const skip = new Set(group)
@@ -242,12 +243,15 @@ export function TimelineView({ timeline, sources, playhead, selected, onSeek, on
           }
         } else if (mode === 'trim-end') {
           let nd = Math.max(0.1, orig.duration + dt)
-          if (item.type === 'clip' || item.type === 'audio') nd = Math.min(nd, srcLen - item.srcIn)
+          if (item.type === 'clip' || item.type === 'audio') nd = Math.min(nd, (srcLen - item.srcIn) / (item.type === 'clip' ? speedOf(item) : 1))
           item.duration = Math.round(nd * 1000) / 1000
           if (tr.id === 'V1') ripple(tr)
         } else if (item.type === 'clip' || item.type === 'audio') {
-          const shift = Math.max(-orig.srcIn, Math.min(orig.duration - 0.1, dt))
-          item.srcIn = Math.round((orig.srcIn + shift) * 1000) / 1000
+          const v = item.type === 'clip' ? speedOf(item) : 1
+          const shift = Math.max(-orig.srcIn / v, Math.min(orig.duration - 0.1, dt))
+          item.srcIn = orig.srcIn
+          if (item.type === 'clip') { if (orig.sound) item.sound = { ...orig.sound }; skipInto(item, shift) }
+          else item.srcIn = Math.round((orig.srcIn + shift) * 1000) / 1000
           item.duration = Math.round((orig.duration - shift) * 1000) / 1000
           if (tr.id === 'V1') ripple(tr)
           else item.start = orig.start + shift

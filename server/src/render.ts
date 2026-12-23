@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, ExportNote, FlashItem, MediaAsset, SfxItem, Timeline, TimelineItem } from "../../shared/types.ts";
-import { clipFit } from "../../shared/frame.ts";
+import { clipFit, pictureAt, skipInto, speedOf } from "../../shared/frame.ts";
 import { type Ctx, fileBoundaries, mainTrack, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
 import { fixFor } from "./angles.ts";
 import { FONTS_DIR, buildAss, fontsAvailable } from "./ass.ts";
@@ -77,7 +77,8 @@ export function sliceTimeline(tl: Timeline, from: number, to: number): Timeline 
     const a = Math.max(from, it.start), b = Math.min(to, it.start + it.duration);
     if (b - a < 0.02) return [];
     const o = { ...it, start: a - from, duration: b - a } as TimelineItem;
-    if (o.type === "clip" || o.type === "audio") o.srcIn += a - it.start;
+    if (o.type === "clip") skipInto(o, a - it.start);
+    else if (o.type === "audio") o.srcIn += a - it.start;
     if ((o.type === "clip" || o.type === "audio") && a > it.start) o.fadeIn = 0;
     if ((o.type === "clip" || o.type === "audio") && b < it.start + it.duration) o.fadeOut = 0;
     return [o];
@@ -113,16 +114,17 @@ function planShots(tl: Timeline, ctx: Ctx, fps: number, total: number): Shot[] {
     if (endF <= at) continue;
     black(at);
     // a multicam clip can cross the point where a camera's file ends or another starts: each side reads its own file
-    const edges = [...fileBoundaries(c, c.srcIn, c.srcIn + c.duration, ctx).map((x) => Math.round((c.start + x - c.srcIn) * fps)).filter((f) => f > at && f < endF), endF];
+    const v = speedOf(c);
+    const edges = [...fileBoundaries(c, c.srcIn, c.srcIn + c.duration * v, ctx).map((x) => Math.round((c.start + (x - c.srcIn) / v) * fps)).filter((f) => f > at && f < endF), endF];
     const first = at;
     for (const edge of edges) {
       while (at < edge) {
         const to = edge - at > maxF * 1.3 ? at + maxF : edge;
         // look the source up in the middle of the stretch, so a boundary rounded to a frame can't pick the wrong side
         const mid = (at + to) / 2 / fps;
-        const r = resolveSource(c, c.srcIn + (mid - c.start), ctx);
+        const r = resolveSource(c, pictureAt(c, mid), ctx);
         shots.push({
-          from: at, to, asset: r?.asset, time: r ? r.time - (mid - at / fps) : 0, clip: c,
+          from: at, to, asset: r?.asset, time: r ? r.time - (mid - at / fps) * v : 0, clip: c,
           fadeIn: at === first ? Math.min(c.fadeIn ?? 0, c.duration / 2) : 0,
           fadeOut: to === endF ? Math.min(c.fadeOut ?? 0, c.duration / 2) : 0,
         });
@@ -148,7 +150,10 @@ function shotFilter(s: Shot, input: number, out: string, ctx: Ctx, W: number, H:
   // shrink first, then convert HDR: the conversion is slow at 4K
   const colour = (a.hdr ? `,${HDR_TO_SDR(a.hdr)}` : "") + (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p,setsar=1";
   const z = Math.max(1, c.zoom || 1);
-  const pre = `[${input}:v:0]fps=${fpsExpr}:start_time=0`;
+  const v = speedOf(c);
+  // slow motion: neighbouring frames are blended, so 30 fps footage doesn't stutter
+  const slow = v < 0.99 ? `,framerate=fps=${fpsExpr}:interp_start=0:interp_end=255:scene=100` : "";
+  const pre = `[${input}:v:0]${v !== 1 ? `setpts=(PTS-STARTPTS)/${v.toFixed(4)}${slow},` : ""}fps=${fpsExpr}:start_time=0`;
   let pic: string;
   if (clipFit(c, a, W / H) === "blur") {
     const sw = even(W / 8), sh = even(H / 8);
@@ -287,7 +292,7 @@ async function renderPiece(
     const d = s.to - s.from;
     if (!s.asset) { filters.push(`color=c=black:s=${W}x${H}:r=${expr},trim=end_frame=${d},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[v${i}]`); return `[v${i}]`; }
     const file = assetPath(s.asset);
-    args.push("-ss", n(Math.max(0, s.time)), "-t", n(d / fps + 0.5), "-i", file);
+    args.push("-ss", n(Math.max(0, s.time)), "-t", n((d / fps) * speedOf(s.clip!) + 0.5), "-i", file);
     const st = fs.statSync(file);
     stamps.push([file, st.size, Math.round(st.mtimeMs)]);
     filters.push(shotFilter(s, input++, `v${i}`, ctx, W, H, expr, fps));
@@ -338,7 +343,7 @@ async function renderPiece(
     const bad: Shot[] = [];
     for (const s of piece.shots) {
       if (!s.asset) continue;
-      const t = await run("ffmpeg", ["-hide_banner", "-ss", n(Math.max(0, s.time)), "-t", n((s.to - s.from) / fps + 0.5), "-i", assetPath(s.asset), "-filter_complex", shotFilter(s, 0, "o", ctx, W, H, expr, fps), "-map", "[o]", "-f", "null", "-"]);
+      const t = await run("ffmpeg", ["-hide_banner", "-ss", n(Math.max(0, s.time)), "-t", n(((s.to - s.from) / fps) * speedOf(s.clip!) + 0.5), "-i", assetPath(s.asset), "-filter_complex", shotFilter(s, 0, "o", ctx, W, H, expr, fps), "-map", "[o]", "-f", "null", "-"]);
       const c = Number([...t.stderr.matchAll(/frame=\s*(\d+)/g)].pop()?.[1] ?? 0);
       if (t.code !== 0 || c !== s.to - s.from) bad.push(s);
     }

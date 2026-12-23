@@ -22,9 +22,12 @@ import { DATA_DIR, db, DIRS, assetPath, getJob, id, listJobs, save, startJob, ur
 import { learnStyle } from "./style.ts";
 import { DEFAULT_DNA } from "./editor.ts";
 import { seedBuiltins } from "./builtins.ts";
+import { pictureAt } from "../../shared/frame.ts";
 import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
-import { MEDIA_EXT, clearCache, deleteExport, listDir, makePreview, mediaUnder, moveOriginals, relink, shrinkAsset, storageReport } from "./storage.ts";
+import { PHOTO_EXT, photoClip } from "./photo.ts";
+import { type EditFile, openEdit, saveEdit } from "./editfile.ts";
+import { MEDIA_EXT, clearCache, deleteExport, listDir, makePreview, mediaUnder, moveOriginals, relink, shrinkAsset, storageReport, turnVideo } from "./storage.ts";
 
 const app = express();
 app.use(cors());
@@ -93,6 +96,19 @@ app.get("/api/jobs/:id", (req, res) => {
 
 // ---------- media ----------
 async function ingest(file: string, name: string, linked = false): Promise<MediaAsset> {
+  if (PHOTO_EXT.test(name)) {
+    // a photo or flyer becomes a short still clip in the project; the picture itself stays where it is
+    const clip = path.join(DIRS.media, `${id("m")}.mp4`);
+    const { taken } = await photoClip(file, clip);
+    const a = await register(clip, name);
+    if (taken) Object.assign(a, { recordedAt: taken, recordedFrom: "camera" }); else { a.recordedAt = fs.statSync(file).mtimeMs / 1000; a.recordedFrom = "file"; }
+    if (linked) a.folder = path.basename(path.dirname(file)); else fs.rmSync(file, { force: true });
+    return { ...a, photo: linked ? file : name };
+  }
+  return register(file, name, linked);
+}
+
+async function register(file: string, name: string, linked = false): Promise<MediaAsset> {
   const info = await probe(file, name);
   const aid = linked ? id("m") : path.basename(file, path.extname(file));
   const thumbFile = path.join(DIRS.thumbs, `${aid}.jpg`);
@@ -183,15 +199,15 @@ app.post("/api/media/link", localOnly, wrap((req, res) => {
   for (const p of paths) {
     if (!fs.existsSync(p)) throw new Error(`${p} doesn't exist`);
     if (fs.statSync(p).isDirectory()) files.push(...mediaUnder(p));
-    else if (MEDIA_EXT.test(p)) files.push(p);
-    else throw new Error(`${path.basename(p)} isn't a video or audio file`);
+    else if (MEDIA_EXT.test(p) || PHOTO_EXT.test(p)) files.push(p);
+    else throw new Error(`${path.basename(p)} isn't a video, a photo or an audio file`);
   }
   if (!files.length) throw new Error("There are no videos or audio files in that folder");
   const job = startJob("import", async (u) => {
     const added: string[] = [], failed: { name: string; why: string }[] = [];
     let next = 0, done = 0;
     const one = async (file: string) => {
-      if (db.media.some((m) => m.srcPath === file)) return;
+      if (db.media.some((m) => m.srcPath === file || m.photo === file)) return;
       try {
         const asset = await ingest(file, path.basename(file), true);
         if (!(asset.duration > 0)) throw new Error("it has no length, so it is probably incomplete");
@@ -269,6 +285,15 @@ app.post("/api/media/:id/preview", wrap((req, res) => {
   if (a.preview && !fs.existsSync(path.join(DIRS.previews, `${a.id}.mp4`))) delete a.preview;
   if (a.preview && !req.body?.force) { res.json({ jobId: "", asset: a }); return; }
   res.json({ jobId: previewJob(a).id, asset: a });
+}));
+
+/** Filmed sideways: turn it clockwise. */
+app.post("/api/media/:id/turn", wrap(async (req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a) throw new Error("No such media");
+  await turnVideo(a, Number(req.body?.degrees) || 90);
+  save();
+  res.json(a);
 }));
 
 app.post("/api/media/:id/analyze", wrap((req, res) => {
@@ -544,6 +569,14 @@ app.put("/api/timeline", wrap((req, res) => {
   save();
   res.json({ ok: true });
 }));
+/** The edit as a small file, to open in another copy of the project. */
+app.post("/api/edit/save", wrap((req, res) => { res.json(saveEdit((req.body?.timeline as Timeline) ?? db.timeline!)); }));
+app.post("/api/edit/open", wrap(async (req, res) => {
+  const r = await openEdit(req.body as EditFile);
+  db.timeline = r.timeline;
+  save();
+  res.json(r);
+}));
 app.post("/api/timeline/append", wrap((req, res) => {
   const tl = (req.body.timeline as Timeline) ?? db.timeline!;
   appendSource(tl, req.body as { assetId?: string; multicamId?: string }, ctx());
@@ -702,7 +735,7 @@ app.post("/api/autoedit", wrap((req, res) => {
     }
     for (const m of [...db.media].sort((a, b) => a.createdAt - b.createdAt)) {
       // loose audio files (music, voice-overs) go on audio tracks by hand, not on the picture track
-      if (wanted.has(m.id) && !inGroup.has(m.id) && m.hasVideo !== false) appendSource(tl, { assetId: m.id }, ctx());
+      if (wanted.has(m.id) && !inGroup.has(m.id) && m.hasVideo !== false && !m.photo) appendSource(tl, { assetId: m.id }, ctx());
     }
     if (!tl.tracks.find((t) => t.id === "V1")?.items.length) throw new Error("No video to edit yet. Import footage (audio files go on an audio track).");
     u(0.4, preset ? `Applying "${preset.name}"` : "Tightening the cut");
@@ -769,7 +802,7 @@ async function frameAt(tl: Timeline, selectedIds: string[], playhead: number) {
   const v1 = tl.tracks.find((t) => t.id === "V1");
   const clip = v1?.items.find((i) => i.type === "clip" && time >= i.start && time < i.start + i.duration);
   if (!clip || clip.type !== "clip") return undefined;
-  const r = resolveSource(clip, clip.srcIn + (time - clip.start), ctx());
+  const r = resolveSource(clip, pictureAt(clip, time), ctx());
   if (!r || r.time < 0) return undefined;
   // frame exactly as the output shows it (aspect crop + zoom), so boxes Claude returns line up with the preview
   const [W, H] = frameSize(tl.aspect, 720);

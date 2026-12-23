@@ -2,6 +2,7 @@
 // Each one mutates a draft timeline (the caller pushes the undo step).
 import type { ClipItem, Range, Timeline, TimelineItem, Track } from '../../shared/types'
 import { angleClips, deleteItems, ensureTrack, keepOverlays, mainAngleOf, ripple, splitAt, uid, type Sources } from './timeline'
+import { skipInto, speedOf } from '../../shared/frame'
 
 const round = (x: number) => Math.round(x * 1000) / 1000
 export const FRAME = 1 / 30
@@ -116,7 +117,8 @@ function trim(tl: Timeline, ids: string[], at: number, side: 'start' | 'end'): b
       if (!targets.includes(i.id) || at <= i.start + 0.03 || at >= end(i) - 0.03) continue
       if (side === 'start') {
         const cut = at - i.start
-        if (i.type === 'clip' || i.type === 'audio') i.srcIn = round(i.srcIn + cut)
+        if (i.type === 'clip') skipInto(i, cut)
+        else if (i.type === 'audio') i.srcIn = round(i.srcIn + cut)
         i.duration = round(i.duration - cut)
         if (!isV1(t)) i.start = round(at)
       } else i.duration = round(at - i.start)
@@ -171,7 +173,7 @@ export function removePauses(tl: Timeline, ids: string[], src: Sources, min = 0.
   let removed = 0
   const out: TimelineItem[] = []
   for (const it of v1.items) {
-    if (it.type !== 'clip' || !ids.includes(it.id)) { out.push(it); continue }
+    if (it.type !== 'clip' || !ids.includes(it.id) || speedOf(it) !== 1) { out.push(it); continue }
     const a = it.srcIn, b = it.srcIn + it.duration
     let cursor = a
     const keep: Range[] = []

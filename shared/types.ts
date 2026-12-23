@@ -59,6 +59,12 @@ export interface MediaAsset {
   channelLevels?: { channels: number; left: number; right: number };
   /** Light H.264 copy the editor plays when the browser can't show the original (exports use the original). */
   preview?: string;
+  /** A picture shown as a still clip: where the photo itself is on disk. */
+  photo?: string;
+  /** Music that came with the editor. */
+  builtIn?: boolean;
+  /** Filmed sideways and turned upright here: degrees clockwise. */
+  turned?: number;
   /** Linked file: the original stays where it is on disk and nothing is copied. */
   srcPath?: string;
   /** Set when the copy in the project was shrunk to a lightweight version to save space. */
@@ -305,6 +311,8 @@ export interface ClipItem extends ItemBase {
    * they are talking about. `offset` is added to the picture's source time, so splitting or trimming keeps sync.
    */
   sound?: { assetId: string; offset: number };
+  /** How fast the picture plays: 0.5 is half speed (slow motion). Its own sound is off then; `sound` still plays normally. */
+  speed?: number;
   /** Color adjustments for this clip only. */
   grade?: ColorGrade;
 }

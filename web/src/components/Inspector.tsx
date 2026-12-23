@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AudioSettings, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
 import { api, type AudioCheck, type SfxInfo } from '../api'
 import { captionCues, findItem, mainAngleOf } from '../timeline'
+import { speedOf } from '../../../shared/frame'
 import { SYNC_METHODS } from './MediaBin'
 
 interface Props {
@@ -226,6 +227,17 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
       {item.type === 'clip' && (
         <>
           <Slider label="Zoom" value={item.zoom} min={1} max={2} step={0.01} onChange={(v) => edit((it) => { if (it.type === 'clip') it.zoom = v })} />
+          <label className="field"><span>Speed</span>
+            <select value={String(item.speed ?? 1)} onChange={(e) => edit((it) => {
+              if (it.type !== 'clip') return
+              // the same stretch of the file, played slower or faster
+              const v = Number(e.target.value), src = it.duration * speedOf(it)
+              it.duration = Math.round((src / v) * 1000) / 1000
+              if (v === 1) delete it.speed; else it.speed = v
+            })}>
+              {[...new Set([0.25, 0.4, 0.5, 0.6, 0.75, 1, 1.5, 2, 3, item.speed ?? 1])].sort((a, b) => a - b).map((v) => <option key={v} value={v}>{v === 1 ? 'Normal' : v < 1 ? `Slow motion ${v}x` : `Fast ${v}x`}</option>)}
+            </select>
+          </label>
           <Slider label="Volume" value={item.volume} min={0} max={4} step={0.05} onChange={(v) => edit((it) => { if (it.type === 'clip') it.volume = v })} />
           {(() => { const a = media.find((m) => m.id === item.assetId); return a && a.width / a.height < 0.9 ? (
             <label className="field"><span>Upright video</span>

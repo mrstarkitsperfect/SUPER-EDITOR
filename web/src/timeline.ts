@@ -1,4 +1,5 @@
 // Client-side timeline helpers (mirror of the server engine where the UI needs it).
+import { pictureAt, skipInto, speedOf } from '../../shared/frame'
 import type {
   AngleClip, ClipItem, ColorFix, ColorGrade, MediaAsset, MulticamAngle, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
 } from '../../shared/types'
@@ -63,7 +64,7 @@ export function splitAt(tl: Timeline, trackId: string, time: number): string | n
   const offset = time - it.start
   const left = { ...it, duration: round(offset) } as TimelineItem
   const right = { ...it, id: uid(), start: round(time), duration: round(it.duration - offset) } as TimelineItem
-  if (right.type === 'clip') right.srcIn = round((it as ClipItem).srcIn + offset)
+  if (right.type === 'clip') skipInto(right, offset)
   t.items.splice(idx, 1, left, right)
   return right.id
 }
@@ -86,10 +87,10 @@ export function keepOverlays<R>(tl: Timeline, change: () => R): R {
   const moved = (t: number): number => {
     const k = old.findIndex((c) => t >= c.start - 0.001 && t < c.start + c.duration)
     if (k < 0) return t >= oldEnd ? newEnd + (t - oldEnd) : t
-    const c = old[k] as ClipItem, src = c.srcIn + (t - c.start)
-    const holds = now.filter((n): n is ClipItem => same(n, c) && src >= (n as ClipItem).srcIn - 0.02 && src < (n as ClipItem).srcIn + n.duration)
+    const c = old[k] as ClipItem, src = pictureAt(c, t)
+    const holds = now.filter((n): n is ClipItem => same(n, c) && src >= (n as ClipItem).srcIn - 0.02 && src < (n as ClipItem).srcIn + n.duration * speedOf(n as ClipItem))
     const hit = holds.find((n) => n.id === c.id) ?? holds[0]
-    if (hit) return hit.start + (src - hit.srcIn)
+    if (hit) return hit.start + (src - hit.srcIn) / speedOf(hit)
     for (const next of old.slice(k + 1)) { const n = now.find((x) => x.id === next.id); if (n) return n.start }
     return Math.max(0, newEnd - 0.5)
   }
@@ -149,7 +150,7 @@ export function mainAngleOf(g: MulticamGroup, media: MediaAsset[]): number {
 }
 
 export function resolveClip(clip: ClipItem, t: number, src: Sources): { asset: MediaAsset; time: number; color?: ColorFix } | null {
-  const srcT = clip.srcIn + (t - clip.start)
+  const srcT = pictureAt(clip, t)
   if (clip.assetId) {
     const asset = src.media.find((m) => m.id === clip.assetId)
     return asset ? { asset, time: srcT, color: fixFor(undefined, asset.id, clip.grade) ?? undefined } : null
@@ -172,6 +173,7 @@ export function resolveAudio(clip: ClipItem, t: number, src: Sources): { asset: 
     const asset = src.media.find((m) => m.id === clip.sound!.assetId)
     return asset ? { asset, time: srcT + clip.sound.offset } : null
   }
+  if (speedOf(clip) !== 1) return null // slowed or sped up: the picture's own sound is off
   if (clip.assetId) {
     const asset = src.media.find((m) => m.id === clip.assetId)
     return asset ? { asset, time: srcT } : null
@@ -257,7 +259,7 @@ export function timelineWords(tl: Timeline, src: Sources) {
   const words: { text: string; start: number; end: number }[] = []
   const v1 = tl.tracks.find((t) => t.id === 'V1')
   for (const it of v1?.items ?? []) {
-    if (it.type !== 'clip') continue
+    if (it.type !== 'clip' || (speedOf(it) !== 1 && !it.sound)) continue
     const g = it.multicamId ? src.multicams.find((m) => m.id === it.multicamId) : undefined
     const off = it.sound?.offset ?? 0
     const list = it.sound ? src.media.find((m) => m.id === it.sound!.assetId)?.transcript?.words ?? [] : it.assetId ? src.media.find((m) => m.id === it.assetId)?.transcript?.words ?? [] : g ? groupWords(g, src.media, it.angle) : []

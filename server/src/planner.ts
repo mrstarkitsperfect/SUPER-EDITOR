@@ -8,7 +8,7 @@ import {
   applyStyle, buildCaptionCues, ensureTrack, mainTrack, profileToParams, timelineDuration, timelineWords,
   type Ctx, DEFAULT_COLOR,
 } from "./engine.ts";
-import { sfxDuration, sfxIds } from "./sfx.ts";
+import { sfxDuration, sfxIds, soundGuide } from "./sfx.ts";
 import { id } from "./store.ts";
 
 const POSITIONS = ["top-left", "top-center", "top-right", "center-left", "center", "center-right", "bottom-left", "bottom-center", "bottom-right"] as const;
@@ -143,7 +143,9 @@ Operations (fill only the fields an op uses; every other field null):
 - apply_style: re-cut V1 using a preset (presetId) and/or overrides (targetShotLength seconds between cuts, silenceTrim, punchIns, color, aspect, captionStyle/captionPosition, maxDuration, multicamAutoSwitch). Use it for pacing, "make it punchy", "remove pauses", "tighten", "in the style of <preset>", "under 60 seconds".
 - add_text: animated text overlay. animIn/animOut: drop-down, slide-up, pop, fade, slide-left, none. Counters: text contains {n} and counter {from,to,easing}.
 - add_flash: full-frame flash (default white, ~0.25s).
-- add_sfx: sound effect. Library: ${sfxIds.join(", ")}. Use big-ding or volume>=1.6 for "louder".
+- add_sfx: sound effect. Library, with when each one works:
+${soundGuide}
+  Use big-ding or volume>=1.6 for "louder".
 - add_effect: visual effect on V2+ (default V4). effect: light-sweep (a shine passing across each region), glow (pulsing outline around regions), spotlight (darken everything outside the regions), shake (camera shake, no regions needed). Locate the objects the user names in the attached frame and give their boxes as regions (normalized 0..1, x,y = top-left corner, generous padding), in the order requested ("starting from the bottom" = sort bottom to top). sequential=true when they say "one by one".
 - remove_items: delete items by id.
 - set_aspect / set_captions.

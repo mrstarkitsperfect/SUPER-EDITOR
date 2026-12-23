@@ -1,7 +1,7 @@
 import { AudioMeter, masterBus } from './AudioMeter'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
-import { clipFit } from '../../../shared/frame'
+import { clipFit, speedOf } from '../../../shared/frame'
 import type { SfxInfo } from '../api'
 import { aspectRatio, captionCues, counterText, duration, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
 
@@ -239,6 +239,20 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
   const colorFixes: [string, ColorFix][] = resolved?.color ? [['now', resolved.color]] : []
   const heard = clip?.type === 'clip' ? resolveAudio(clip, playhead, sources) : null
 
+  // the picture on screen: the last one that was really ready, so a slow file never shows as black
+  const front = useRef<{ id: string; style: React.CSSProperties } | null>(null)
+  const hold = useRef<{ clip: string; since: number; over?: boolean } | null>(null)
+  const [, redraw] = useState(0)
+
+  const shaking = timeline.tracks.some((t) => t.kind === 'video' && !t.hidden && t.items.some((i) => i.type === 'effect' && i.effect === 'shake' && playhead >= i.start && playhead < i.start + i.duration))
+  const shake = shaking ? `translate(${(Math.sin(playhead * 47) * frame.w * 0.015).toFixed(1)}px, ${(Math.cos(playhead * 39) * frame.h * 0.015).toFixed(1)}px) ` : ''
+  const pictureStyle: React.CSSProperties = {
+    opacity: 1,
+    transform: `${shake}scale(${(clip?.zoom ?? 1) * (shaking ? 1.04 : 1)})`,
+    filter: `${resolved?.color ? 'url(#cf-now) ' : ''}${colorFilter(timeline.color)}`,
+    objectFit: blurFit ? 'contain' : 'cover',
+  }
+
   // ---- playback clock ----
   const clock = useRef({ startWall: 0, startT: 0 })
   const audioCtx = useRef<AudioContext | null>(null)
@@ -275,9 +289,11 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
         }
       }
     })()
-    let raf = 0
+    let raf = 0, last = clock.current.startT
     const tick = () => {
-      const t = clock.current.startT + (performance.now() - clock.current.startWall) / 1000
+      // the next picture is still loading: wait for it instead of playing on over nothing
+      if (hold.current && !hold.current.over) { clock.current.startWall = performance.now() - (last - clock.current.startT) * 1000; redraw((n) => n + 1); raf = requestAnimationFrame(tick); return }
+      const t = last = clock.current.startT + (performance.now() - clock.current.startWall) / 1000
       if (t >= total) {
         onTime(total)
         onPlayingChange(false)
@@ -303,6 +319,16 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     // is anyone talking right now? (lowers ducking music)
     const env = mainAsset?.analysis?.envelope
     const talking = !!env?.length && (env[Math.floor(heard!.time * 10)] ?? 0) > 0.12
+    const lead = resolved && resolved.time >= 0 ? videos.current.get(resolved.asset.id) : undefined
+    const ready = !lead || (lead.readyState >= 2 && !lead.seeking && Math.abs(lead.currentTime - resolved!.time) < 0.5)
+    if (!lead) front.current = null
+    else if (ready) front.current = { id: resolved!.asset.id, style: pictureStyle }
+    if (ready || !playing || lead?.error) hold.current = null
+    else if (hold.current?.clip !== clip?.id) hold.current = { clip: clip!.id, since: performance.now() }
+    // a file that takes this long isn't coming: move on
+    if (hold.current && performance.now() - hold.current.since > 6000) hold.current.over = true
+    const held = !!hold.current && !hold.current.over
+    if (ctx && playing && (held ? ctx.state === 'running' : ctx.state === 'suspended')) void (held ? ctx.suspend() : ctx.resume())
     for (const [aid, v] of videos.current) {
       const pic = resolved?.asset.id === aid && resolved.time >= 0
       const dlg = mainAsset?.id === aid
@@ -328,7 +354,9 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
       if (route) { v.muted = level === 0; v.volume = 1; setRoute(route, dlg ? timeline.audio : undefined, level) }
       else { v.muted = level === 0; v.volume = Math.min(1, level) }
       const drift = Math.abs(v.currentTime - target)
-      if (playing) {
+      const rate = pic && clip ? speedOf(clip) : 1
+      if (v.playbackRate !== rate) v.playbackRate = rate
+      if (playing && !held) {
         if (drift > 0.25) v.currentTime = target
         if (v.paused) void v.play().catch(() => {})
       } else {
@@ -344,9 +372,6 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     }
   })
 
-  const zoom = clip?.zoom ?? 1
-  const shaking = timeline.tracks.some((t) => t.kind === 'video' && !t.hidden && t.items.some((i) => i.type === 'effect' && i.effect === 'shake' && playhead >= i.start && playhead < i.start + i.duration))
-  const shake = shaking ? `translate(${(Math.sin(playhead * 47) * frame.w * 0.015).toFixed(1)}px, ${(Math.cos(playhead * 39) * frame.h * 0.015).toFixed(1)}px) ` : ''
   const overlays = timeline.tracks
     .filter((t) => t.kind === 'video' && t.id !== 'V1' && !t.hidden)
     .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
@@ -371,12 +396,9 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
             onError={() => onUnplayable?.(a.id)}
             onLoadedMetadata={(e) => { if (!e.currentTarget.videoWidth) onUnplayable?.(a.id) }}
             className="frame-video"
-            style={{
-              opacity: resolved?.asset.id === a.id && resolved.time >= 0 ? 1 : 0,
-              transform: `${shake}scale(${zoom * (shaking ? 1.04 : 1)})`,
-              filter: `${resolved?.color && resolved.asset.id === a.id ? 'url(#cf-now) ' : ''}${colorFilter(timeline.color)}`,
-              objectFit: blurFit && resolved?.asset.id === a.id ? 'contain' : 'cover',
-            }}
+            onSeeked={() => { if (!playing) redraw((n) => n + 1) }}
+            onLoadedData={() => { if (!playing) redraw((n) => n + 1) }}
+            style={resolved && resolved.time >= 0 && (front.current?.id ?? resolved.asset.id) === a.id ? (resolved.asset.id === a.id ? pictureStyle : front.current!.style) : { opacity: 0 }}
           />
         ))}
         {clip && (clip.fadeIn || clip.fadeOut) ? <div className="overlay-flash" style={{ background: '#000', opacity: 1 - Math.min(clip.fadeIn ? clamp01((playhead - clip.start) / clip.fadeIn) : 1, clip.fadeOut ? clamp01((clip.start + clip.duration - playhead) / clip.fadeOut) : 1) }} /> : null}
