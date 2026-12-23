@@ -1,8 +1,9 @@
 // Learn an editing style from a reference video.
 import { z } from "zod";
 import type Anthropic from "@anthropic-ai/sdk";
-import type { Analysis, Aspect, StyleBreakdown, StyleProfile, Transcript } from "../../shared/types.ts";
+import type { Analysis, Aspect, EditDNA, StyleBreakdown, StyleProfile, Transcript } from "../../shared/types.ts";
 import { frameJpeg } from "./ffmpeg.ts";
+import { studyEdit, type CutStudy } from "./editor.ts";
 import { aiEnabled, askStructured } from "./ai.ts";
 
 const pct = (arr: number[], p: number) => {
@@ -61,6 +62,37 @@ export function heuristicProfile(a: Analysis, width: number, height: number): St
   };
 }
 
+/**
+ * The measured cut-by-cut study overrides the rough scene count: it sees jump cuts and punch-ins that a scene
+ * detector misses, so pace, pause trimming and zoom habits come from what the editor really did.
+ */
+export function withDNA(p: StyleProfile, dna: EditDNA | undefined, duration: number): StyleProfile {
+  if (!dna || dna.cuts < 3) return p;
+  const shots = dna.shotLengths;
+  const avg = r1(Math.max(0.4, Math.min(12, duration / (dna.cuts + 1))));
+  const cpm = r1((dna.cuts / Math.max(1, duration)) * 60);
+  const energy = cpm > 20 ? "high" : cpm > 8 ? "medium" : "low";
+  const talky = dna.speechShare > 0.35;
+  return {
+    ...p,
+    avgShotLength: avg, cutsPerMinute: cpm, shotLengthP50: r1(pct(shots, 0.5)), shotLengthP90: r1(pct(shots, 0.9)),
+    silenceTrim: talky
+      ? { enabled: dna.jumpCutShare > 0.15 || dna.padBefore < 0.3 || p.silenceTrim.enabled, minSilence: dna.padBefore + dna.padAfter < 0.25 ? 0.3 : 0.45, padding: r2((dna.padBefore + dna.padAfter) / 2) }
+      : p.silenceTrim,
+    punchIns: dna.zoomShare > 0.06
+      ? { enabled: true, scale: dna.zoomScale, everyNShots: Math.max(1, Math.round(1 / dna.zoomShare)) }
+      : { ...p.punchIns, enabled: false },
+    energy,
+    summary: `${energy[0].toUpperCase() + energy.slice(1)}-energy ${p.aspect} edit, ${dna.cuts} cuts (one every ${avg}s)${talky ? `, ${Math.round(dna.cutOnPause * 100)}% of them between words` : ", cut to the picture"}${dna.zoomShare > 0.06 ? `, punch-ins on ${Math.round(dna.zoomShare * 100)}% of cuts` : ""}.`,
+    notes: [...(dna.notes ?? []), ...p.notes],
+    dna,
+  };
+}
+
+const KIND: Record<string, string> = { "new-shot": "cut to a new shot", jump: "jump cut (same framing)", "zoom-in": "punch-in", "zoom-out": "punch-out", flash: "flash" };
+const cutLabel = (c: CutStudy["cuts"][number]) =>
+  `${KIND[c.kind] ?? c.kind}${c.scale ? ` ${c.scale}x` : ""}${c.onBeat ? ", on a beat/hit" : ""}${c.between === true ? `, between words (${Math.round((c.tail ?? 0) * 1000)} ms after, ${Math.round((c.lead ?? 0) * 1000)} ms before)` : c.between === false ? ", mid-word" : ""}`;
+
 const AIProfile = z.object({
   videoType: z.string().describe("Short category, e.g. podcast, vlog, gaming, tutorial, talking-head short, product ad, music video"),
   summary: z.string().describe("Two sentences describing the editing style a human editor could follow"),
@@ -106,9 +138,9 @@ function audioHits(a: Analysis): number[] {
 }
 
 /** Frame times: dense in the hook, then one per shot (middle), capped. */
-function studyTimes(a: Analysis, max = 28): { t: number; label: string }[] {
+function studyTimes(a: Analysis, cuts: number[], max = 22): { t: number; label: string }[] {
   const hook = [0.1, 0.7, 1.4, 2.2, 3.0].filter((t) => t < a.duration).map((t) => ({ t, label: `hook ${t}s` }));
-  const bounds = [0, ...a.scenes, a.duration];
+  const bounds = [0, ...cuts, a.duration];
   const shots = bounds.slice(1).map((b, i) => ({ start: bounds[i], end: b })).filter((s) => s.end - s.start > 0.2 && s.start >= 3);
   const picked = shots.length > max - hook.length ? pickEven(shots, max - hook.length) : shots;
   const rest = picked.length
@@ -120,26 +152,33 @@ function studyTimes(a: Analysis, max = 28): { t: number; label: string }[] {
   return [...hook, ...rest];
 }
 
-function measuredBreakdown(a: Analysis, base: StyleProfile, hits: number[]): StyleBreakdown {
-  const hookCuts = a.scenes.filter((s) => s < 3).length;
-  const firstHalf = a.scenes.filter((s) => s < a.duration / 2).length;
-  const secondHalf = a.scenes.length - firstHalf;
+function measuredBreakdown(a: Analysis, base: StyleProfile, hits: number[], study?: CutStudy | null): StyleBreakdown {
+  const cutTimes = study?.cuts.length ? study.cuts.map((c) => c.t) : a.scenes;
+  const hookCuts = cutTimes.filter((s) => s < 3).length;
+  const firstHalf = cutTimes.filter((s) => s < a.duration / 2).length;
+  const secondHalf = cutTimes.length - firstHalf;
+  const cuts = study?.cuts ?? [];
   return {
     hook: { seconds: 3, what: `${hookCuts} cut${hookCuts === 1 ? "" : "s"} in the first 3 seconds`, why: hookCuts >= 2 ? "Fast visual changes up front stop the scroll." : "Opens on a single shot; the words carry the hook." },
     structure: [],
-    shots: [],
+    shots: cuts.slice(0, 120).map((c, i) => ({
+      start: r2(c.t), end: r2(cuts[i + 1]?.t ?? a.duration), what: `Shot ${i + 2}`,
+      technique: cutLabel(c),
+      why: c.kind === "jump" || c.kind === "zoom-in" || c.kind === "zoom-out" ? "Removes a pause or a stumble while keeping the speaker on screen; the reframe hides the jump." : c.onBeat ? "Lands the cut on the beat so it feels intentional." : "Changes the picture to reset attention.",
+    })),
     textOverlays: [],
     soundDesign: hits.slice(0, 20).map((t) => ({ time: t, kind: "audio hit", why: "Loud spike, probably a sound effect or beat drop" })),
     captions: base.captions.style === "none" ? "None detected (measured mode)" : `${base.captions.style}, ${base.captions.position}`,
-    pacing: `A cut every ${base.avgShotLength}s on average (${firstHalf} cuts in the first half, ${secondHalf} in the second).`,
+    pacing: `A cut every ${base.avgShotLength}s on average (${firstHalf} cuts in the first half, ${secondHalf} in the second)${base.dna?.hookShotLength ? `, every ${base.dna.hookShotLength}s in the hook` : ""}.`,
     look: `Saturation ${base.color.saturation}x, warmth ${base.color.warmth}, ${base.aspect}.`,
     retentionTactics: [
+      ...(base.dna?.notes ?? []),
       ...(base.silenceTrim.enabled ? ["Pauses trimmed tight"] : []),
-      ...(base.punchIns.enabled ? [`Punch-in zoom every ${base.punchIns.everyNShots} shots`] : []),
+      ...(base.punchIns.enabled ? [base.punchIns.everyNShots <= 1 ? "Punch-in or out on almost every cut" : `Punch-in zoom every ${base.punchIns.everyNShots} shots`] : []),
       ...(hits.length > 3 ? [`${hits.length} sound hits`] : []),
     ],
     recipe: [],
-    why: "Measured from the video's cuts, pauses, loudness and color. Add a Claude key for a shot-by-shot study.",
+    why: "Measured frame by frame: every cut, whether it changed the shot, stayed on the same framing or zoomed, and how it sits against the words and beats. Add a Claude key for a written shot-by-shot study.",
   };
 }
 
@@ -152,12 +191,21 @@ export async function learnStyle(
   onProgress?: (p: number, msg: string) => void,
   extras?: { transcript?: Transcript; memory?: string[] },
 ): Promise<{ profile: StyleProfile; videoType: string; usedAI: boolean; breakdown: StyleBreakdown }> {
-  const base = heuristicProfile(a, width, height);
+  onProgress?.(0.86, "Breaking the edit down cut by cut");
+  let study: CutStudy | null = null;
+  try { study = await studyEdit(file, a, extras?.transcript?.words); } catch (e) { console.warn("cut study failed:", (e as Error).message); }
+  const base = withDNA(heuristicProfile(a, width, height), study?.dna, a.duration);
   const hits = audioHits(a);
-  if (!aiEnabled()) return { profile: base, videoType: guessType(base), usedAI: false, breakdown: measuredBreakdown(a, base, hits) };
+  if (!aiEnabled()) return { profile: base, videoType: guessType(base), usedAI: false, breakdown: measuredBreakdown(a, base, hits, study) };
 
-  onProgress?.(0.88, "Studying the edit shot by shot");
-  const times = studyTimes(a);
+  onProgress?.(0.9, "Studying the edit shot by shot");
+  const cutTimes = study?.cuts.length ? study.cuts.map((c) => c.t) : a.scenes;
+  const times = studyTimes(a, cutTimes);
+  // what the editor did at the quiet cuts: the frame either side of up to 8 jump cuts and punch-ins
+  const quiet = (study?.cuts ?? []).filter((c) => c.kind !== "new-shot" && c.kind !== "flash");
+  for (const c of pickEven(quiet, 8)) {
+    times.push({ t: Math.max(0, r2(c.t - 0.1)), label: `just before cut at ${r2(c.t)}s` }, { t: r2(c.t + 0.05), label: `just after it (measured: ${cutLabel(c)})` });
+  }
   const frames = await Promise.all(times.map((x) => frameJpeg(file, x.t, 512).catch(() => Buffer.alloc(0))));
   const content: Anthropic.Beta.BetaContentBlockParam[] = [];
   frames.forEach((f, i) => {
@@ -166,10 +214,11 @@ export async function learnStyle(
     content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: f.toString("base64") } });
   });
 
-  const bounds = [0, ...a.scenes, a.duration];
+  const bounds = [0, ...cutTimes, a.duration];
   const stats = {
     duration: r1(a.duration), width, height, title: meta.title, uploader: meta.uploader,
-    cuts: a.scenes.map(r1), avgShotLength: base.avgShotLength, cutsPerMinute: base.cutsPerMinute,
+    cuts: (study?.cuts ?? []).slice(0, 150).map((c) => `${r2(c.t)}s ${cutLabel(c)}`), avgShotLength: base.avgShotLength, cutsPerMinute: base.cutsPerMinute,
+    measuredHabits: base.dna?.notes ?? [],
     shotLengths: bounds.slice(1).map((b, i) => r1(b - bounds[i])).slice(0, 200),
     pauses: a.silences.map((s) => [r1(s.start), r1(s.end)]).slice(0, 80),
     audioHits: hits, loudnessLUFS: a.loudness, measuredColor: base.color,
@@ -184,6 +233,7 @@ export async function learnStyle(
       `Measured edit data:\n${JSON.stringify(stats)}\n\nTranscript with timestamps:\n${transcript}\n\n` +
       (extras?.memory?.length ? `What this user already likes (from earlier references and approved edits):\n- ${extras.memory.join("\n- ")}\n\n` : "") +
       "Study this reference edit thoroughly. For every shot, say what is on screen, which technique the editor used, and why it helps retention. " +
+      "Every cut was measured frame by frame (kind of cut, and how it sits against the words). Explain the editor's decisions behind them: why cut there, why a jump cut or punch-in instead of a new shot, how the pace follows the conversation or the visuals. " +
       "Read on-screen text and captions from the frames. Match audio hits to likely sound effects. Then give reusable parameters and a recipe that recreates the style on new footage.",
   });
 
@@ -197,14 +247,15 @@ export async function learnStyle(
       effort: "high",
     });
     return {
-      profile: { ...base, summary: ai.summary, energy: ai.energy, punchIns: ai.punchIns, captions: ai.captions, transition: ai.transition, color: ai.color, notes: ai.notes },
+      // measured pacing and zoom habits win over the model's guesses when the cut study found them
+      profile: { ...base, summary: ai.summary, energy: ai.energy, punchIns: base.dna ? base.punchIns : ai.punchIns, captions: ai.captions, transition: ai.transition, color: ai.color, notes: [...(base.dna?.notes ?? []), ...ai.notes] },
       videoType: ai.videoType,
       usedAI: true,
       breakdown: ai.breakdown,
     };
   } catch (e) {
     console.warn("AI style study failed, using measured profile:", (e as Error).message);
-    return { profile: base, videoType: guessType(base), usedAI: false, breakdown: measuredBreakdown(a, base, hits) };
+    return { profile: base, videoType: guessType(base), usedAI: false, breakdown: measuredBreakdown(a, base, hits, study) };
   }
 }
 

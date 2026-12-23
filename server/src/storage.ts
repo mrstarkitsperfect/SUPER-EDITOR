@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FsEntry, MediaAsset, StorageReport } from "../../shared/types.ts";
-import { probe, run } from "./ffmpeg.ts";
+import { HDR_TO_SDR, probe, run } from "./ffmpeg.ts";
 import { DATA_DIR, DIRS, assetPath, db, fileFromUrl, urlFor } from "./store.ts";
 
 export const MEDIA_EXT = /\.(mp4|mov|m4v|mkv|webm|avi|wmv|mts|m2ts|mxf|mpg|mpeg|3gp|flv|ts|wav|mp3|m4a|aac|flac|ogg|opus|wma|aif|aiff)$/i;
@@ -35,7 +35,7 @@ export async function storageReport(): Promise<StorageReport> {
     dataDir: DATA_DIR,
     imported: dirSize(DIRS.media),
     exports: exportFiles.reduce((s, f) => s + f.bytes, 0),
-    cache: dirSize(DIRS.tmp) + dirSize(DIRS.refs),
+    cache: dirSize(DIRS.tmp) + dirSize(DIRS.refs) + dirSize(DIRS.render),
     thumbs: dirSize(DIRS.thumbs) + dirSize(DIRS.previews),
     linked: linkedAssets.reduce((s, m) => s + size(m.srcPath!), 0),
     linkedMissing: linkedAssets.filter((m) => !fs.existsSync(m.srcPath!)).length,
@@ -49,10 +49,13 @@ export async function storageReport(): Promise<StorageReport> {
   };
 }
 
-/** Temp files from renders and transcription, and leftover reference downloads. Returns bytes freed. */
-export function clearCache(): number {
+/**
+ * Temp files from renders and transcription, and leftover reference downloads. Returns bytes freed.
+ * `keepRender` leaves the last export's pieces, which make the next export of the same edit quick.
+ */
+export function clearCache(keepRender = false): number {
   let freed = 0;
-  for (const dir of [DIRS.tmp, DIRS.refs]) {
+  for (const dir of [DIRS.tmp, DIRS.refs, ...(keepRender ? [] : [DIRS.render])]) {
     for (const f of fs.readdirSync(dir)) {
       const p = path.join(dir, f);
       // leave anything touched in the last 2 minutes: a render or download may be using it
@@ -82,7 +85,7 @@ export async function shrinkAsset(a: MediaAsset, onProgress?: (p: number, m: str
   const src = fileFromUrl(a.url);
   const from = size(src);
   const tmp = path.join(DIRS.tmp, `${path.basename(src, path.extname(src))}.shrink.mp4`);
-  const scale = a.height > 720 ? `scale=-2:720` : "null";
+  const scale = (a.height > 720 ? `scale=-2:720` : "null") + (a.hdr ? "," + HDR_TO_SDR(a.hdr) : "");
   const r = await run("ffmpeg", [
     "-y", "-v", "error", "-stats", "-i", src, "-map", "0:v:0", "-map", "0:a?",
     "-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
@@ -101,6 +104,7 @@ export async function shrinkAsset(a: MediaAsset, onProgress?: (p: number, m: str
   fs.renameSync(tmp, dest);
   a.url = urlFor(dest);
   a.width = info.width; a.height = info.height;
+  delete a.hdr; // the light copy was converted to normal colour
   a.shrunk = { fromBytes: from, toBytes: to, at: Date.now() };
   return from - to;
 }
@@ -115,15 +119,18 @@ export async function makePreview(a: MediaAsset, onProgress?: (p: number, m: str
   const out = path.join(DIRS.previews, `${a.id}.mp4`);
   const tmp = path.join(DIRS.tmp, `${a.id}.preview.mp4`);
   const gop = String(Math.max(1, Math.round(a.fps || 30)));
-  const r = await run("ffmpeg", [
-    "-y", "-v", "error", "-stats", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
-    "-vf", "scale=-2:'min(720,ih)',format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27",
+  const make = (hw: string[]) => run("ffmpeg", [
+    "-y", "-v", "error", "-stats", ...hw, "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+    "-vf", `scale=-2:'min(720,ih)'${a.hdr ? "," + HDR_TO_SDR(a.hdr) : ""},format=yuv420p`, "-fpsmax", "30", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27",
     "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
     "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart", tmp,
   ], (line) => {
     const m = line.match(/time=(\d+):(\d+):([\d.]+)/);
     if (m && a.duration) onProgress?.(Math.min(0.99, (+m[1] * 3600 + +m[2] * 60 + +m[3]) / a.duration), `Making a playable preview of ${a.name}`);
   });
+  // the graphics card reads 4K phone video much faster; if it can't, the processor does it
+  let r = await make(["-hwaccel", "auto"]);
+  if (r.code !== 0) r = await make([]);
   if (r.code !== 0) { fs.rmSync(tmp, { force: true }); throw new Error(`Couldn't make a preview of ${a.name}: ${r.stderr.slice(-300)}`); }
   fs.renameSync(tmp, out);
   a.preview = `${urlFor(out)}?v=${Date.now().toString(36)}`;
@@ -139,6 +146,8 @@ export async function relink(a: MediaAsset, file: string) {
   a.srcPath = path.resolve(file);
   a.url = `/files/ext/${a.id}`;
   a.width = info.width; a.height = info.height;
+  if (info.hdr) a.hdr = info.hdr; else delete a.hdr;
+  if (info.sdMatrix) a.sdMatrix = true; else delete a.sdMatrix;
   delete a.shrunk;
 }
 
@@ -160,6 +169,23 @@ export async function moveOriginals(ids: string[], folder: string, onProgress?: 
     freed += b;
   }
   return freed;
+}
+
+/** Every video and audio file in a folder and the folders inside it. */
+export function mediaUnder(dir: string, limit = 2000): string[] {
+  const out: string[] = [];
+  const walk = (d: string, depth: number) => {
+    let list: fs.Dirent[];
+    try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) {
+      if (out.length >= limit || /^[.$]/.test(e.name) || /^(node_modules|__MACOSX)$/.test(e.name)) continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (depth < 6 && path.resolve(p) !== DATA_DIR) walk(p, depth + 1); }
+      else if (MEDIA_EXT.test(e.name)) out.push(p);
+    }
+  };
+  walk(path.resolve(dir), 0);
+  return out;
 }
 
 /** Folders and media files at `dir`, or the drives / home shortcuts when no dir is given. */

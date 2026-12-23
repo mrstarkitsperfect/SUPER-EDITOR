@@ -1,5 +1,5 @@
 import type {
-  ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, StorageReport, StorageSettings, FsEntry, SyncMethod, Timeline,
+  ClipKind, ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, StorageReport, StorageSettings, FsEntry, SyncMethod, Timeline,
 } from '../../shared/types'
 
 export interface SfxInfo { id: string; label: string; duration: number; url: string }
@@ -65,6 +65,8 @@ async function sendWithProgress<T>(path: string, body: FormData, onProgress?: (f
   }
 }
 
+export type EditMode = 'auto' | 'podcast' | 'standard' | 'reality' | 'documentary' | 'vlog'
+
 export const api = {
   jobs: () => req<Job[]>('GET', '/api/jobs'),
   state: () => req<AppState>('GET', '/api/state'),
@@ -97,7 +99,7 @@ export const api = {
   audioCheck: (timeline: Timeline) => req<AudioCheck>('POST', '/api/audio/check', { timeline }),
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
   prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
-  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: 'auto' | 'podcast' | 'standard'; tightenSilence?: boolean }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: EditMode; tightenSilence?: boolean; title?: string; cast?: string }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
   approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
   setMemory: (memory: string[]) => req<Learnings>('PUT', '/api/learn/memory', { memory }),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
@@ -113,7 +115,8 @@ export const api = {
   analyzeAll: () => req<{ jobId: string }>('POST', '/api/media/analyze-all'),
   // storage
   browse: (path?: string) => req<{ path: string | null; parent: string | null; entries: FsEntry[] }>('GET', `/api/fs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
-  linkMedia: (paths: string[]) => req<{ asset: MediaAsset; jobId: string }[]>('POST', '/api/media/link', { paths }),
+  linkMedia: (paths: string[]) => req<{ jobId: string }>('POST', '/api/media/link', { paths }),
+  setStory: (id: string, kind: ClipKind | null, people?: string[]) => req<MediaAsset>('PUT', `/api/media/${id}/story`, { kind, people }),
   relink: (id: string, path: string) => req<MediaAsset>('POST', `/api/media/${id}/relink`, { path }),
   storage: () => req<StorageReport>('GET', '/api/storage'),
   storageSettings: (s: Partial<StorageSettings>) => req<StorageSettings>('PUT', '/api/storage/settings', s),

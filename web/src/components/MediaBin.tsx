@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import type { MediaAsset, MulticamGroup, SyncMethod } from '../../../shared/types'
+import type { ClipKind, MediaAsset, MulticamGroup, SyncMethod } from '../../../shared/types'
 import type { SfxInfo } from '../api'
 import { fmt } from '../timeline'
 
@@ -19,6 +19,8 @@ interface Props {
   linkFirst: boolean
   onAnalyzeAll: () => void
   onRelink: (id: string) => void
+  /** Say what a clip is (null = work it out again). */
+  onKind: (id: string, kind: ClipKind | null) => void
   onDeleteMulticam: (id: string) => void
   onEditMulticam: (id: string) => void
   onAddToMulticam: (id: string, assetIds: string[], method: SyncMethod) => void
@@ -63,7 +65,7 @@ export function MediaBin(p: Props) {
           {p.linkFirst && (
             <button className="upload link-first" onClick={p.onLink} title="Use files where they are on your drives. Nothing is copied.">
               <strong>Link from disk</strong>
-              <span>Pick videos and audio on your drives. Nothing is copied, so no space is used.</span>
+              <span>Pick a whole folder or single files. Nothing is copied, so no space is used.</span>
             </button>
           )}
           <label className={'upload' + (p.linkFirst ? ' secondary' : '')}>
@@ -118,7 +120,7 @@ export function MediaBin(p: Props) {
               </div>
             </div>
           ))}
-          {p.media.map((m) => (
+          {[...p.media].sort((a, b) => (a.recordedAt ?? a.createdAt / 1000) - (b.recordedAt ?? b.createdAt / 1000)).map((m) => (
             <div key={m.id} className={`asset ${picked.includes(m.id) ? 'picked' : ''}`} draggable onDragStart={drag({ assetId: m.id })}>
               <div className="thumb" onClick={() => toggle(m.id)} title="Select for multicam">
                 <img src={m.thumb} alt="" />
@@ -129,9 +131,17 @@ export function MediaBin(p: Props) {
                 <strong title={m.name}>{m.name}</strong>
                 <span>
                   {m.hasVideo === false ? '♫ Audio' : `${m.width}×${m.height}`}
-                  {p.progress[m.id] ? ` · ${p.progress[m.id]}` : m.analysis ? ` · ${m.analysis.silences.length} pauses` : ''}
+                  {p.progress[m.id] ? ` · ${p.progress[m.id]}` : !m.analysis ? ' · in line to be studied' : m.analysis ? ` · ${m.analysis.silences.length} pauses` : ''}
                   {m.transcript ? ' · transcript' : ''}
                 </span>
+                {m.recordedAt && m.recordedFrom !== 'file' && <span title="When it was filmed">{new Date(m.recordedAt * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}{m.folder ? ` · ${m.folder}` : ''}</span>}
+                {m.hasVideo !== false && m.analysis && (
+                  <select className={`asset-kind ${m.story?.kind ?? ''}`} value={m.story?.kind ?? ''} title={m.story?.summary || 'What this clip is. Story edits use it; change it if it is wrong.'} onChange={(e) => p.onKind(m.id, (e.target.value || null) as ClipKind | null)}>
+                    <option value="">{m.story ? 'Work it out again' : 'Auto'}</option>
+                    <option value="confessional">Confessional{m.story?.kind === 'confessional' && m.story.people[0] ? `: ${m.story.people[0]}` : ''}</option>
+                    <option value="scene">Scene</option><option value="visual">Just visuals</option><option value="unusable">Don't use</option>
+                  </select>
+                )}
                 {m.srcPath && <span className="tag" title={m.srcPath}>Linked from disk</span>}
                 {m.shrunk && <span className="tag warn" title="This is a lighter 720p copy. Relink the original for full-quality exports.">Light copy</span>}
                 <div className="row">

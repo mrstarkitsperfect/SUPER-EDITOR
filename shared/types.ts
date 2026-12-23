@@ -17,6 +17,8 @@ export interface Analysis {
   envelope: number[];
   /** Voice-band levels in dBFS: background noise, typical speech, and the share of clipped samples. */
   audio?: { floorDb: number; speechDb: number; clipping: number };
+  /** How much the picture moves (0 = locked off, 10+ = busy handheld), from its key frames. */
+  motion?: number;
   /** Average luma 0..255, saturation 0..~180, chroma V offset (warmth). */
   brightness: number;
   saturation: number;
@@ -41,8 +43,15 @@ export interface MediaAsset {
   hasVideo?: boolean;
   /** What recorded it (make/model or encoder + picture format), to group files from the same camera. */
   device?: string;
-  /** Recording start from file metadata (seconds since epoch). */
+  /** When it was filmed (seconds since epoch), and where that came from: the camera, the file name, or only the file's date. */
   recordedAt?: number;
+  recordedFrom?: "camera" | "name" | "file";
+  /** Folder the original sits in, e.g. one folder per person's phone. */
+  folder?: string;
+  /** Filmed in HDR (iPhone / Android HDR video): converted to normal color for previews and exports. */
+  hdr?: "hlg" | "pq";
+  /** Recorded with standard-definition colour (some phones and older cameras): converted on export. */
+  sdMatrix?: boolean;
   /** Video codec and pixel format from ffprobe (e.g. hevc / yuv422p10le). */
   codec?: string;
   pixFmt?: string;
@@ -56,7 +65,25 @@ export interface MediaAsset {
   shrunk?: { fromBytes: number; toBytes: number; at: number };
   analysis?: Analysis;
   transcript?: Transcript;
+  /** What this clip is, worked out for story edits. */
+  story?: ClipStory;
   createdAt: number;
+}
+
+export type ClipKind = "confessional" | "scene" | "visual" | "unusable";
+
+/** How a story edit sees one clip. */
+export interface ClipStory {
+  kind: ClipKind;
+  /** Who is in it, by name when known. */
+  people: string[];
+  /** What happens, in a sentence. */
+  summary: string;
+  place?: string;
+  /** Best moments to show without words: seconds into the clip. */
+  moments: { at: number; what: string }[];
+  /** "claude" watched it, "rules" = worked out from sound, movement and names, "you" = set by hand. */
+  by: "claude" | "rules" | "you";
 }
 
 export type Aspect = "16:9" | "9:16" | "1:1" | "4:5";
@@ -84,6 +111,44 @@ export interface StyleProfile {
   notes: string[];
   /** "podcast" = full-length conversation edit (see PlanParams.mode). */
   mode?: "standard" | "podcast";
+  /** The editor's decisions, measured cut by cut (from a reference video or the user's own edits). */
+  dna?: EditDNA;
+}
+
+/**
+ * How an editor actually cuts, measured from their work: where cuts land relative to speech,
+ * how much breath is left around a cut, how jump cuts are hidden, how zooms are used, and the pace.
+ */
+export interface EditDNA {
+  /** Where this was learned from, and from how many cuts. */
+  source: "reference" | "edits" | "mixed";
+  cuts: number;
+  /** Shot lengths in seconds (a sample of the real distribution, so pacing varies like a person's). */
+  shotLengths: number[];
+  /** Average shot length in the first 5 seconds (the hook), if it differs. */
+  hookShotLength?: number;
+  /** Share of cuts that land between words rather than mid-word (0..1). */
+  cutOnPause: number;
+  /** Seconds of air kept after the last word before a cut. */
+  padBefore: number;
+  /** Seconds of air kept before the first word after a cut. */
+  padAfter: number;
+  /** Share of cuts that stay on the same shot (jump cuts, punch-ins) rather than changing shot. */
+  jumpCutShare: number;
+  /** Share of cuts that change the zoom (punch in or out). */
+  zoomShare: number;
+  /** Typical punch-in scale. */
+  zoomScale: number;
+  /** Zooms go in then back out (alternating), the classic way to hide jump cuts. */
+  zoomAlternate: boolean;
+  /** Share of cuts that land on an audio hit or beat. */
+  beatSync: number;
+  /** Share of the video with someone talking (decides talk-led or picture-led cutting). */
+  speechShare: number;
+  /** Filler words (um, uh) are cut out. */
+  fillersCut?: boolean;
+  /** Plain-English notes on what was measured ("cuts land 0.08s after the last word"). */
+  notes?: string[];
 }
 
 /** What a reference edit did and why, plus a recipe to recreate it on new footage. */
@@ -107,7 +172,7 @@ export interface StyleBreakdown {
 export interface Learnings {
   /** Short rules ("Cut every ~1.5s in shorts", "Always ding on numbered tips"). Fed to Claude on every edit. */
   memory: string[];
-  examples: { at: number; kind: "reference" | "approved"; title: string; stats: Record<string, number | string>; prompts?: string[] }[];
+  examples: { at: number; kind: "reference" | "approved"; title: string; stats: Record<string, number | string>; prompts?: string[]; dna?: EditDNA }[];
   approvedCount: number;
 }
 
@@ -227,6 +292,21 @@ export interface ClipItem extends ItemBase {
   zoom: number;
   volume: number;
   transitionIn?: Transition;
+  /**
+   * How the picture fits a frame of another shape. "fill" crops to fill it, "blur" shows all of it over a blurred
+   * copy of itself. Missing: blur for upright phone video in a wide frame, otherwise fill.
+   */
+  fit?: "fill" | "blur";
+  /** Seconds of fade from / to black. */
+  fadeIn?: number;
+  fadeOut?: number;
+  /**
+   * Sound from another file under this picture: a confessional or an interview keeps talking while we see what
+   * they are talking about. `offset` is added to the picture's source time, so splitting or trimming keeps sync.
+   */
+  sound?: { assetId: string; offset: number };
+  /** Color adjustments for this clip only. */
+  grade?: ColorGrade;
 }
 
 export interface TextItem extends ItemBase {
@@ -316,6 +396,8 @@ export interface Timeline {
   captionCues?: { start: number; end: number; text: string }[];
   appliedPresetId?: string;
   audio?: AudioSettings;
+  /** How the auto edit cut V1, measured right after it ran. Compared with the approved timeline to learn the user's corrections. */
+  autoCut?: EditDNA;
 }
 
 /** Parameters the planner feeds the deterministic edit engine. */
@@ -336,6 +418,8 @@ export interface PlanParams {
    * at the very start and end, and cuts cameras to whoever is talking.
    */
   mode?: "standard" | "podcast";
+  /** Learned cutting decisions. Without it, sensible human defaults are used. */
+  dna?: EditDNA;
 }
 
 export interface EditResult {
@@ -378,6 +462,11 @@ export interface ClipSuggestion {
   title: string;
   reason: string;
 }
+
+/** Something the check of a finished export noticed. */
+export interface ExportNote { time: number | null; level: "warn" | "info"; text: string }
+
+export interface ExportResult { url: string; name: string; duration: number; bytes: number; notes: ExportNote[] }
 
 export interface Job<T = unknown> {
   id: string;

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
 import type { Analysis, Range } from "../../shared/types.ts";
 
 export interface RunResult {
@@ -32,19 +33,31 @@ function bundled(): { ffmpeg?: string; ffprobe?: string } {
 /** Path of the ffmpeg in use (yt-dlp needs it to merge downloads when ffmpeg is not on PATH). */
 export const ffmpegPath = () => FFMPEG;
 
+const filterLists = new Map<string, string>();
+/** Whether the ffmpeg in use was built with a filter (some builds leave out text drawing or HDR conversion). */
+export async function hasFilter(name: string, bin = FFMPEG): Promise<boolean> {
+  if (!filterLists.has(bin)) filterLists.set(bin, (await run(bin, ["-hide_banner", "-filters"]).catch(() => null))?.stdout.toString() ?? "");
+  return new RegExp(`^ \\S+ +${name} `, "m").test(filterLists.get(bin)!);
+}
+const fullBuild = async (bin: string) => (await hasFilter("ass", bin)) && (await hasFilter("zscale", bin));
+
 /** Picks working ffmpeg/ffprobe binaries. Returns where they came from, or null when none work. */
 export async function resolveFfmpeg(): Promise<string | null> {
-  if (await works(FFMPEG) && await works(FFPROBE)) return process.env.FFMPEG_PATH ? "FFMPEG_PATH" : "system";
   const b = bundled();
+  if (await works(FFMPEG) && await works(FFPROBE)) {
+    // an installed ffmpeg without text drawing or HDR conversion: the bundled one is better
+    if (!(await fullBuild(FFMPEG)) && b.ffmpeg && fs.existsSync(b.ffmpeg) && await works(b.ffmpeg) && await fullBuild(b.ffmpeg)) { FFMPEG = b.ffmpeg; return "bundled"; }
+    return process.env.FFMPEG_PATH ? "FFMPEG_PATH" : "system";
+  }
   if (!(await works(FFMPEG)) && b.ffmpeg && fs.existsSync(b.ffmpeg)) FFMPEG = b.ffmpeg;
   if (!(await works(FFPROBE)) && b.ffprobe && fs.existsSync(b.ffprobe)) FFPROBE = b.ffprobe;
   return (await works(FFMPEG)) && (await works(FFPROBE)) ? "bundled" : null;
 }
 
-export function run(cmd: string, args: string[], onStderr?: (line: string) => void): Promise<RunResult> {
+export function run(cmd: string, args: string[], onStderr?: (line: string) => void, cwd?: string): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const bin = cmd === "ffmpeg" ? FFMPEG : cmd === "ffprobe" ? FFPROBE : cmd;
-    const p = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(cwd ? { cwd } : {}) });
     const out: Buffer[] = [];
     let err = "";
     p.stdout.on("data", (d: Buffer) => out.push(d));
@@ -60,6 +73,10 @@ export function run(cmd: string, args: string[], onStderr?: (line: string) => vo
   });
 }
 
+/** HDR phone video (HLG or PQ) to normal colour. Run it after scaling down: it is slow on 4K. */
+export const HDR_TO_SDR = (kind: "hlg" | "pq") =>
+  `zscale=tin=${kind === "hlg" ? "arib-std-b67" : "smpte2084"}:pin=bt2020:min=bt2020nc:rin=tv:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.7:desat=0:peak=5,zscale=t=bt709:m=bt709:p=bt709:r=tv:d=error_diffusion,format=yuv420p`;
+
 export interface ProbeInfo {
   duration: number;
   width: number;
@@ -69,9 +86,34 @@ export interface ProbeInfo {
   hasVideo: boolean;
   codec?: string;
   pixFmt?: string;
+  hdr?: "hlg" | "pq";
+  sdMatrix?: boolean;
+  recordedAt?: number;
+  recordedFrom?: "camera" | "name" | "file";
 }
 
-export async function probe(file: string): Promise<ProbeInfo> {
+/**
+ * When a clip was filmed. Phones write it in the file; clips that went through a messaging app often lose it,
+ * so the file name is next (IMG_20261218_143022), then the file's own date.
+ */
+function recordedTime(j: any, file: string, name = path.basename(file)): Pick<ProbeInfo, "recordedAt" | "recordedFrom"> {
+  const tags: Record<string, string>[] = [j.format?.tags ?? {}, ...(j.streams ?? []).map((s: any) => s.tags ?? {})];
+  const sane = (t: number) => t > Date.UTC(2000, 0, 1) && t < Date.now() + 864e5;
+  for (const key of ["com.apple.quicktime.creationdate", "creation_time", "date"]) for (const t of tags) {
+    const v = t[key], ms = typeof v === "string" && v.length > 8 ? Date.parse(v) : NaN;
+    if (sane(ms)) return { recordedAt: ms / 1000, recordedFrom: "camera" };
+  }
+  const m = /(20\d\d)[-_.]?([01]\d)[-_.]?([0-3]\d)(?:[-_. T]*(?:at )?([0-2]\d)[-_.:hH]?([0-5]\d)[-_.:mM]?([0-5]\d))?/.exec(name);
+  if (m) {
+    const [y, mo, d, h, mi, s] = m.slice(1).map((x) => (x == null ? 0 : Number(x)));
+    // Google Pixel names are in universal time, the rest in local time
+    const ms = /^PXL_/i.test(name) ? Date.UTC(y, mo - 1, d, h, mi, s) : new Date(y, mo - 1, d, h, mi, s).getTime();
+    if (sane(ms) && m[4] != null) return { recordedAt: ms / 1000, recordedFrom: "name" };
+  }
+  try { return { recordedAt: fs.statSync(file).mtimeMs / 1000, recordedFrom: "file" }; } catch { return {}; }
+}
+
+export async function probe(file: string, name?: string): Promise<ProbeInfo> {
   const r = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file]);
   if (r.code !== 0) throw new Error("ffprobe failed: " + r.stderr.slice(-500));
   const j = JSON.parse(r.stdout.toString());
@@ -80,14 +122,17 @@ export async function probe(file: string): Promise<ProbeInfo> {
   const a = j.streams.find((s: any) => s.codec_type === "audio");
   if (!v && !a) throw new Error("ffprobe failed: no video or audio stream found");
   const duration = Number(j.format.duration ?? v?.duration ?? a?.duration ?? 0);
-  if (!v) return { duration, width: 0, height: 0, fps: 30, hasAudio: true, hasVideo: false };
+  const when = recordedTime(j, file, name);
+  if (!v) return { duration, width: 0, height: 0, fps: 30, hasAudio: true, hasVideo: false, ...when };
   const codec = String(v.codec_name ?? ""), pixFmt = String(v.pix_fmt ?? "");
   const [n, d] = String(v.avg_frame_rate || v.r_frame_rate || "30/1").split("/").map(Number);
   let width = v.width;
   let height = v.height;
   const rot = Number(v.tags?.rotate ?? v.side_data_list?.find((s: any) => s.rotation != null)?.rotation ?? 0);
   if (Math.abs(rot) === 90 || Math.abs(rot) === 270) [width, height] = [height, width];
-  return { duration, width, height, fps: d ? n / d : 30, hasAudio: !!a, hasVideo: true, codec, pixFmt };
+  const hdr = v.color_transfer === "arib-std-b67" ? "hlg" as const : v.color_transfer === "smpte2084" ? "pq" as const : undefined;
+  const sdMatrix = /smpte170m|bt470bg/.test(String(v.color_space ?? ""));
+  return { duration, width, height, fps: d && n ? n / d : 30, hasAudio: !!a, hasVideo: true, codec, pixFmt, ...(hdr ? { hdr } : {}), ...(sdMatrix ? { sdMatrix } : {}), ...when };
 }
 
 /**
@@ -124,8 +169,8 @@ export async function frameColor(file: string, at: number): Promise<{ r: number;
   return { r: R / count, g: G / count, b: B / count, sd: Math.sqrt(Math.max(0, L2 / count - mean * mean)) };
 }
 
-export async function thumbnail(file: string, out: string, at: number): Promise<void> {
-  await run("ffmpeg", ["-y", "-ss", String(Math.max(0, at)), "-i", file, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "4", out]);
+export async function thumbnail(file: string, out: string, at: number, hdr?: "hlg" | "pq"): Promise<void> {
+  await run("ffmpeg", ["-y", "-ss", String(Math.max(0, at)), "-i", file, "-frames:v", "1", "-vf", `scale=320:-2${hdr ? "," + HDR_TO_SDR(hdr) : ""}`, "-q:v", "4", out]);
 }
 
 export async function frameJpeg(file: string, at: number, width = 512, vf?: string): Promise<Buffer> {
@@ -330,14 +375,32 @@ export async function colorStats(file: string, duration: number): Promise<{ brig
   return { brightness: avg("YAVG"), saturation: avg("SATAVG"), warmth: avg("VAVG") - 128 };
 }
 
+/** How much the picture moves, from key frames about a second apart (quick even on 4K). 0 = locked off. */
+export async function motionLevel(file: string, seconds = 240): Promise<number | null> {
+  const w = 64, h = 36, size = w * h;
+  const r = await run("ffmpeg", ["-v", "error", "-skip_frame", "nokey", "-t", String(seconds), "-i", file, "-an", "-vf", `scale=${w}:${h}:flags=area,format=gray`, "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
+  const n = Math.floor(r.stdout.length / size);
+  if (n < 3) return null;
+  const d: number[] = [];
+  for (let i = 1; i < n; i++) {
+    let s = 0;
+    for (let k = 0; k < size; k++) s += Math.abs(r.stdout[i * size + k] - r.stdout[(i - 1) * size + k]);
+    d.push(s / size);
+  }
+  d.sort((a, b) => a - b);
+  return Math.round(d[Math.floor(d.length / 2)] * 100) / 100;
+}
+
 export async function analyze(file: string, duration: number, hasAudio: boolean, onProgress?: (p: number, msg: string) => void, hasVideo = true): Promise<Analysis> {
   let scenes: number[] = [];
   let color = { brightness: 0, saturation: 0, warmth: 0 };
+  let motion: number | null = null;
   if (hasVideo) {
     onProgress?.(0.05, "Detecting cuts");
     scenes = await detectScenes(file);
     onProgress?.(0.4, "Measuring color");
     color = await colorStats(file, duration);
+    motion = await motionLevel(file);
   }
   let silences: Range[] = [];
   let loud: number | null = null;
@@ -361,5 +424,5 @@ export async function analyze(file: string, duration: number, hasAudio: boolean,
     const top = Math.max(1e-6, pct([...raw].sort((a, b) => a - b), 0.99));
     env = raw.map((v) => Math.round(Math.min(1, v / top) * 1000) / 1000);
   }
-  return { duration, scenes, silences, loudness: loud, envelope: env, ...(audioLevels ? { audio: audioLevels } : {}), ...color };
+  return { duration, scenes, silences, loudness: loud, envelope: env, ...(audioLevels ? { audio: audioLevels } : {}), ...(motion != null ? { motion } : {}), ...color };
 }

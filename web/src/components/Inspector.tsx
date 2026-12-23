@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AudioSettings, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
+import type { AudioSettings, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
 import { api, type AudioCheck, type SfxInfo } from '../api'
 import { captionCues, findItem, mainAngleOf } from '../timeline'
 import { SYNC_METHODS } from './MediaBin'
@@ -105,7 +105,7 @@ function SyncPanel({ g, onResync, onEdit }: { g: MulticamGroup; onResync: Props[
           )
         })}
       </div>
-      <button className="small block" onClick={onEdit}>Edit cameras and files…</button>
+      <button className="small block" onClick={onEdit}>Edit cameras, files and color…</button>
       {!!g.syncNotes?.length && <ul className="sync-notes">{g.syncNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
     </div>
   )
@@ -130,7 +130,7 @@ function MulticamPanel({ g, media, onUpdate, onMatch, onResync, onEdit }: { g: M
           {g.angles.map((a, i) => <option key={i} value={i}>{a.label}{isCam(i) ? '' : ' (audio only)'} for the whole edit</option>)}
         </select>
       </label>
-      {!!g.audioScores?.length && <p className="hint">Measured best: <strong>{g.angles[g.audioScores[0].angle]?.label}</strong> ({g.audioScores[0].note}). Compare all sources in "Edit cameras and files".</p>}
+      {!!g.audioScores?.length && <p className="hint">Measured best: <strong>{g.angles[g.audioScores[0].angle]?.label}</strong> ({g.audioScores[0].note}). Compare all sources in "Edit cameras, files and color".</p>}
       <p className="hint">Pick the camera or recorder with the cleanest sound. Using one source stops the audio jumping at every camera cut.</p>
       <label className="field">
         <span>Wide shot</span>
@@ -226,7 +226,15 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
       {item.type === 'clip' && (
         <>
           <Slider label="Zoom" value={item.zoom} min={1} max={2} step={0.01} onChange={(v) => edit((it) => { if (it.type === 'clip') it.zoom = v })} />
-          <Slider label="Volume" value={item.volume} min={0} max={2} step={0.05} onChange={(v) => edit((it) => { if (it.type === 'clip') it.volume = v })} />
+          <Slider label="Volume" value={item.volume} min={0} max={4} step={0.05} onChange={(v) => edit((it) => { if (it.type === 'clip') it.volume = v })} />
+          {(() => { const a = media.find((m) => m.id === item.assetId); return a && a.width / a.height < 0.9 ? (
+            <label className="field"><span>Upright video</span>
+              <select value={item.fit ?? ''} onChange={(e) => edit((it) => { if (it.type === 'clip') it.fit = (e.target.value || undefined) as ClipItem['fit'] })}>
+                <option value="">Automatic</option><option value="blur">Show all of it, blurred sides</option><option value="fill">Crop to fill the frame</option>
+              </select>
+            </label>
+          ) : null })()}
+          {item.sound && <p className="hint">You hear {media.find((m) => m.id === item.sound!.assetId)?.name ?? 'another clip'} over this picture. <button className="small ghost" onClick={() => edit((it) => { if (it.type === 'clip') delete it.sound })}>Use its own sound</button></p>}
           {item.multicamId && (
             <label className="field">
               <span>Angle</span>

@@ -36,6 +36,7 @@ function suggestionsFor(c: PromptContext, presets: Preset[]): { title: string; i
       title: 'Build your first cut',
       items: [
         { label: '⚡ Auto edit everything', action: 'autoedit', primary: true },
+        { label: 'Reality show, with the confessionals', prompt: 'Make this a reality show from all the footage, with the confessionals cut in where they talk about what happened' },
         { label: 'Vertical TikTok, under 60s, bold captions', prompt: 'Vertical for TikTok with bold captions, under 60 seconds, punchy with punch-in zooms' },
         { label: 'YouTube: cut the pauses, punch-ins', prompt: 'Remove the pauses and make it punchy with punch-in zooms' },
         { label: 'Podcast: natural, keep the pace', prompt: 'Remove only long pauses, keep it natural and calm, warm color' },

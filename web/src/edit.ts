@@ -1,7 +1,7 @@
 // Timeline editing commands behind the shortcuts, toolbar and right-click menu.
 // Each one mutates a draft timeline (the caller pushes the undo step).
 import type { ClipItem, Range, Timeline, TimelineItem, Track } from '../../shared/types'
-import { angleClips, deleteItems, ensureTrack, mainAngleOf, ripple, splitAt, uid, type Sources } from './timeline'
+import { angleClips, deleteItems, ensureTrack, keepOverlays, mainAngleOf, ripple, splitAt, uid, type Sources } from './timeline'
 
 const round = (x: number) => Math.round(x * 1000) / 1000
 export const FRAME = 1 / 30
@@ -43,8 +43,7 @@ export function pasteItems(tl: Timeline, cb: Clipboard, at: number): string[] {
     splitAt(tl, 'V1', at)
     const idx = v1.items.filter((i) => i.start < at - 0.01).length
     const fresh = v1Clips.map((x) => ({ ...structuredClone(x.item), id: uid() }))
-    v1.items.splice(idx, 0, ...fresh)
-    ripple(v1)
+    keepOverlays(tl, () => { v1.items.splice(idx, 0, ...fresh); rippleInOrder(v1) })
     newIds.push(...fresh.map((f) => f.id))
   }
   const placed = new Set<string>()
@@ -59,6 +58,9 @@ export function pasteItems(tl: Timeline, cb: Clipboard, at: number): string[] {
   }
   return newIds
 }
+
+/** Back to back in the order they are listed (a fresh clip still carries the start time it was copied from). */
+function rippleInOrder(t: Track) { let c = 0; for (const i of t.items) { i.start = round(c); c += i.duration } }
 
 /** Duplicate: paste a copy right after the selection. */
 export function duplicateItems(tl: Timeline, ids: string[]): string[] {
@@ -103,6 +105,9 @@ export function editPoints(tl: Timeline): number[] {
  * to the playhead. V1 closes up; overlays just get shorter.
  */
 export function trimToPlayhead(tl: Timeline, ids: string[], at: number, side: 'start' | 'end'): boolean {
+  return keepOverlays(tl, () => trim(tl, ids, at, side))
+}
+function trim(tl: Timeline, ids: string[], at: number, side: 'start' | 'end'): boolean {
   let did = false
   const v1 = tl.tracks.find(isV1)
   const targets = ids.length ? ids : (v1?.items.filter((i) => at > i.start && at < end(i)).map((i) => i.id) ?? [])
@@ -146,9 +151,7 @@ export function moveInV1(tl: Timeline, ids: string[], at: number) {
   let t = 0, idx = rest.length
   for (let k = 0; k < rest.length; k++) { if (t + rest[k].duration / 2 > at) { idx = k; break } t += rest[k].duration }
   rest.splice(idx, 0, ...moving)
-  v1.items = rest
-  let c = 0
-  for (const i of v1.items) { i.start = round(c); c += i.duration }
+  keepOverlays(tl, () => { v1.items = rest; rippleInOrder(v1) })
 }
 
 /** Pauses inside a main-cut clip, from the import analysis (for multicam: the sound source angle). */
@@ -184,7 +187,6 @@ export function removePauses(tl: Timeline, ids: string[], src: Sources, min = 0.
     removed += it.duration - keep.reduce((s, k) => s + k.end - k.start, 0)
     keep.forEach((k, n) => out.push({ ...it, id: n === 0 ? it.id : uid(), srcIn: round(k.start), duration: round(k.end - k.start) }))
   }
-  v1.items = out
-  ripple(v1)
+  keepOverlays(tl, () => { v1.items = out; rippleInOrder(v1) })
   return removed
 }

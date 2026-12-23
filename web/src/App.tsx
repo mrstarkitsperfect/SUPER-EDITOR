@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClipItem, ClipSuggestion, EditResult, MulticamGroup, Region, SyncMethod, Timeline } from '../../shared/types'
+import type { ClipItem, ClipSuggestion, EditResult, ExportResult, MulticamGroup, Region, SyncMethod, Timeline } from '../../shared/types'
 import { api, isMediaFile, isVideoLink, waitJob, type AppState, type GroupChange } from './api'
 import { MulticamEditor } from './components/MulticamEditor'
 import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
@@ -11,7 +11,7 @@ import { MediaBin } from './components/MediaBin'
 import { MulticamStrip } from './components/MulticamStrip'
 import { Preview } from './components/Preview'
 import { PromptBox } from './components/PromptBox'
-import { FileBrowser, StoragePanel } from './components/Storage'
+import { bytes, FileBrowser, StoragePanel } from './components/Storage'
 import { Icon } from './components/Icon'
 import { TimelineView, type Tool } from './components/TimelineView'
 import { ContextMenu, type MenuEntry } from './components/ContextMenu'
@@ -19,7 +19,7 @@ import { allIds, closeGaps, copyItems, duplicateItems, editPoints, FRAME, nudge,
 import { ClipsPage } from './pages/ClipsPage'
 import { SchedulePage } from './pages/SchedulePage'
 import { StylesPage } from './pages/StylesPage'
-import { deleteItems, duration, ensureTrack, findItem, itemAt, mainAngleOf, splitAt, uid } from './timeline'
+import { deleteItems, duration, ensureTrack, findItem, fmt, itemAt, mainAngleOf, splitAt, uid } from './timeline'
 
 type Tab = 'edit' | 'clips' | 'styles' | 'schedule'
 interface Toast { id: number; msg: string; kind: 'error' | 'ok' | 'info' }
@@ -37,7 +37,8 @@ export default function App() {
   const [promptBusy, setPromptBusy] = useState<string | null>(null)
   const [promptResult, setPromptResult] = useState<EditResult | null>(null)
   const [exporting, setExporting] = useState<string | null>(null)
-  const [exported, setExported] = useState<{ url: string; name: string } | null>(null)
+  const [exported, setExported] = useState<ExportResult | null>(null)
+  const [exportOpen, setExportOpen] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [uploads, setUploads] = useState<Upload[]>([])
   const [activityOpen, setActivityOpen] = useState(false)
@@ -505,12 +506,15 @@ export default function App() {
   }
   const linkFiles = async (paths: string[]) => {
     setLinkOpen(false)
-    notify(`Linking ${paths.length} file${paths.length > 1 ? 's' : ''}…`)
+    notify('Linking…')
     try {
-      const res = await api.linkMedia(paths)
+      const { jobId } = await api.linkMedia(paths)
+      let seen = 0
+      const r = await waitJob<{ added: string[]; failed: { name: string; why: string }[]; total: number }>(jobId, (p) => { if (p - seen > 0.1) { seen = p; void refresh() } })
       await refresh()
-      trackAnalysis(res)
-      notify(`Linked ${res.length} file${res.length > 1 ? 's' : ''} in place. Nothing was copied.`, 'ok')
+      const n = r.added.length, old = r.total - n - r.failed.length
+      notify(`Linked ${n} file${n === 1 ? '' : 's'} in place${old ? ` (${old} already here)` : ''}. Studying them in the background; Activity shows how far along it is.`, 'ok')
+      if (r.failed.length) notify(`${r.failed.length} file${r.failed.length > 1 ? 's' : ''} couldn't be used: ${r.failed.slice(0, 5).map((f) => `${f.name} (${f.why})`).join('; ')}${r.failed.length > 5 ? '…' : ''}`, 'error')
     } catch (e) { notify((e as Error).message, 'error') }
   }
   const analyzeAll = async () => {
@@ -582,8 +586,9 @@ export default function App() {
     setExported(null)
     try {
       const { jobId } = await api.exportVideo(tl)
-      const r = await waitJob<{ url: string; name: string }>(jobId, (_p, m) => setExporting(m))
+      const r = await waitJob<ExportResult>(jobId, (_p, m) => setExporting(m))
       setExported(r)
+      setExportOpen(true)
       notify('Export finished', 'ok')
     } catch (e) {
       notify((e as Error).message, 'error')
@@ -657,6 +662,7 @@ export default function App() {
             linkFirst={state.storage?.linkByDefault ?? true}
             onAnalyzeAll={() => void analyzeAll()}
             onRelink={(id) => setRelinkId(id)}
+            onKind={(id, kind) => void api.setStory(id, kind).then((a) => setState((st) => st && { ...st, media: st.media.map((m) => (m.id === id ? a : m)) })).catch((e: Error) => notify(e.message, 'error'))}
             onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
             onEditMulticam={setMcEditId}
             onAddToMulticam={(id, ids, m) => void addToMulticam(id, ids, m)}
@@ -759,6 +765,18 @@ export default function App() {
 
       {autoOpen && (
         <AutoEdit modal media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
+      )}
+      {exported && exportOpen && (
+        <div className="modal" onClick={() => setExportOpen(false)}>
+          <div className="modal-card export-done" onClick={(e) => e.stopPropagation()}>
+            <h3>Your video is ready</h3>
+            <p className="muted">{fmt(exported.duration, false)} long, {bytes(exported.bytes)}. Picture and sound were checked from start to end{exported.notes.length ? '; a few things to look at:' : ' and nothing looked off.'}</p>
+            {exported.notes.length > 0 && <ul>{exported.notes.map((n, i) => (
+              <li key={i} className={n.level}>{n.time != null ? <button className="small" onClick={() => { setExportOpen(false); setTab('edit'); setPlaying(false); setPlayhead(n.time!) }}>{fmt(n.time, false)}</button> : null}<span>{n.text}</span></li>
+            ))}</ul>}
+            <div className="row end"><button className="ghost" onClick={() => setExportOpen(false)}>Close</button><a className="button primary" href={exported.url} download={exported.name}>Download</a></div>
+          </div>
+        </div>
       )}
       {helpOpen && (
         <div className="modal" onClick={() => setHelpOpen(false)}>

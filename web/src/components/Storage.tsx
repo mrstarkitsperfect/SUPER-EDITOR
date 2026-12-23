@@ -48,9 +48,10 @@ export function FileBrowser({ mode, title, onPick, onClose }: { mode: 'files' | 
           {mode === 'files' ? (
             <>
               {files.length > 1 && <button className="small ghost" onClick={() => setPicked((s) => (files.every((f) => s.includes(f.path)) ? s.filter((x) => !files.some((f) => f.path === x)) : [...new Set([...s, ...files.map((f) => f.path)])]))}>Select all here</button>}
-              <span className="muted">{picked.length ? `${picked.length} picked` : 'Click files to pick them'}</span>
+              <span className="muted">{picked.length ? `${picked.length} picked` : 'Pick files, or take the whole folder'}</span>
               <button className="ghost" onClick={onClose}>Cancel</button>
-              <button className="primary" disabled={!picked.length} onClick={() => onPick(picked)}>Use in place</button>
+              {dir?.path && !picked.length && !/^([A-Z]:)?[\\/]?$/i.test(dir.path) && dir.entries.length > 0 && <button className="primary" onClick={() => onPick([dir.path!])} title="Every video and song in this folder and the folders inside it">Use this whole folder</button>}
+              {picked.length > 0 && <button className="primary" onClick={() => onPick(picked)}>Use in place</button>}
             </>
           ) : (
             <>

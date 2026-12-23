@@ -1,7 +1,8 @@
 // The editor's memory: it learns from every reference video and every export the user approves.
 import { z } from "zod";
-import type { Learnings, Preset, StyleProfile, Timeline } from "../../shared/types.ts";
+import type { EditDNA, Learnings, Preset, StyleProfile, Timeline } from "../../shared/types.ts";
 import { aiEnabled, askStructured } from "./ai.ts";
+import { blendDNA, corrections, dnaFromTimeline } from "./editor.ts";
 import { db, save } from "./store.ts";
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -59,6 +60,8 @@ function measuredMemory(L: Learnings): string[] {
     `Approved edits cut every ~${avg("avgShotLength")}s on average.`,
     `Usual format: ${mode("aspect")}; usual captions: ${mode("captions")}.`,
   ];
+  const dna = [...ok].reverse().find((e) => e.dna)?.dna;
+  if (dna?.notes) rules.push(...dna.notes.slice(0, 3));
   if (avg("punchIns") >= 1) rules.push(`Uses punch-in zooms (~${avg("punchIns")} per video).`);
   if (avg("textOverlays") >= 1) rules.push(`Adds animated text (~${avg("textOverlays")} per video).`);
   if (ok.some((e) => e.stats.soundEffects !== "none")) rules.push(`Likes sound effects: ${mode("soundEffects")}.`);
@@ -93,10 +96,12 @@ export async function learnFromReference(p: Preset) {
   rememberExample({
     at: Date.now(), kind: "reference", title: p.name,
     stats: { avgShotLength: p.profile.avgShotLength, cutsPerMinute: p.profile.cutsPerMinute, aspect: p.profile.aspect, captions: p.profile.captions.style, energy: p.profile.energy, videoType: p.videoType },
+    ...(p.profile.dna ? { dna: p.profile.dna } : {}),
   });
   const b = p.breakdown;
   await updateMemory(
     `Reference "${p.name}" (${p.videoType}, by ${p.creator}): ${p.profile.summary}\n` +
+    (p.profile.dna?.notes?.length ? `Measured cut by cut: ${p.profile.dna.notes.join(" ")}\n` : "") +
     (b ? `Hook: ${b.hook.what} (${b.hook.why})\nPacing: ${b.pacing}\nCaptions: ${b.captions}\nRetention tactics: ${b.retentionTactics.join("; ")}\nWhy it works: ${b.why}` : ""),
   );
   save();
@@ -106,9 +111,17 @@ export async function learnFromReference(p: Preset) {
 export async function learnFromApproved(tl: Timeline, prompts: string[], title: string) {
   const L = learnings();
   const stats = editStats(tl);
-  rememberExample({ at: Date.now(), kind: "approved", title, stats, prompts: prompts.slice(-12) });
+  // how the user actually cut it: every split, trim, delete and zoom they made shows up in the final timeline
+  const dna = dnaFromTimeline(tl, { media: db.media, multicams: db.multicams });
+  const fixed = corrections(tl.autoCut ?? null, dna);
+  rememberExample({ at: Date.now(), kind: "approved", title, stats, prompts: prompts.slice(-12), ...(dna ? { dna } : {}) });
   L.approvedCount++;
-  await updateMemory(`Approved export "${title}": ${JSON.stringify(stats)}\nPrompts the user gave while editing it: ${prompts.slice(-12).map((p) => `"${p}"`).join(", ") || "(none)"}`);
+  await updateMemory(
+    `Approved export "${title}": ${JSON.stringify(stats)}\nPrompts the user gave while editing it: ${prompts.slice(-12).map((p) => `"${p}"`).join(", ") || "(none)"}` +
+    (dna?.notes?.length ? `\nHow they cut it (measured): ${dna.notes.join(" ")}` : "") +
+    (fixed.length ? `\nWhat they changed after the auto edit: ${fixed.join(" ")}` : ""),
+  );
+  if (!aiEnabled() && fixed.length) L.memory = [...fixed, ...L.memory.filter((m) => !fixed.includes(m))].slice(0, 15);
   updateMyStylePreset(tl);
   save();
   return L;
@@ -118,19 +131,24 @@ export async function learnFromApproved(tl: Timeline, prompts: string[], title: 
 function updateMyStylePreset(tl: Timeline) {
   const ok = learnings().examples.filter((e) => e.kind === "approved");
   const avg = (k: string, d: number) => (ok.length ? ok.reduce((s, e) => s + Number(e.stats[k] ?? d), 0) / ok.length : d);
-  const shot = Math.max(0.8, r1(avg("avgShotLength", 3)));
-  const punch = avg("punchIns", 0) / Math.max(1, avg("shots", 1));
+  // the user's own cutting decisions, newer edits weighing more; references they studied count a little
+  const all = learnings().examples.filter((e) => e.dna);
+  const dna: EditDNA | undefined = blendDNA(all.map((e, i) => ({ dna: e.dna!, w: (e.kind === "approved" ? 3 : 1) * (1 + i / Math.max(1, all.length)) })));
+  const shotAvg = dna?.shotLengths.length ? dna.shotLengths.reduce((s, x) => s + x, 0) / dna.shotLengths.length : 0;
+  const shot = Math.max(0.8, r1(shotAvg || avg("avgShotLength", 3)));
+  const punch = dna ? dna.zoomShare : avg("punchIns", 0) / Math.max(1, avg("shots", 1));
   const profile: StyleProfile = {
     avgShotLength: shot, cutsPerMinute: r1(60 / shot), shotLengthP50: shot, shotLengthP90: r1(shot * 1.8),
-    silenceTrim: { enabled: true, minSilence: shot < 2 ? 0.3 : 0.45, padding: 0.08 },
-    punchIns: { enabled: punch > 0.1, scale: 1.18, everyNShots: Math.max(1, Math.round(1 / Math.max(0.1, punch))) },
+    silenceTrim: { enabled: true, minSilence: shot < 2 ? 0.3 : 0.45, padding: dna ? Math.round(((dna.padBefore + dna.padAfter) / 2) * 100) / 100 : 0.08 },
+    punchIns: { enabled: punch > 0.08, scale: dna?.zoomScale ?? 1.18, everyNShots: Math.max(1, Math.round(1 / Math.max(0.1, punch))) },
     color: { ...tl.color },
     aspect: tl.aspect,
     captions: { ...tl.captions },
     transition: "hard-cut",
     energy: shot < 2 ? "high" : shot < 4 ? "medium" : "low",
     summary: `Learned from your ${ok.length} approved edit${ok.length === 1 ? "" : "s"}: a cut every ~${shot}s, ${tl.aspect}, ${tl.captions.style === "none" ? "no captions" : `${tl.captions.style} captions`}.`,
-    notes: [],
+    notes: dna?.notes ?? [],
+    ...(dna ? { dna } : {}),
   };
   const recipe = learnings().memory.slice(0, 6);
   let p = db.presets.find((x) => x.source.kind === "learned");
@@ -143,6 +161,6 @@ function updateMyStylePreset(tl: Timeline) {
     hook: { seconds: 3, what: "Your usual opening", why: "Learned from approved edits" },
     structure: [], shots: [], textOverlays: [], soundDesign: [],
     captions: tl.captions.style, pacing: `~${shot}s per shot`, look: `saturation ${tl.color.saturation}, warmth ${tl.color.warmth}`,
-    retentionTactics: learnings().memory.slice(0, 6), recipe, why: "Built from the edits you approved.",
+    retentionTactics: [...(dna?.notes ?? []), ...learnings().memory.slice(0, 6)], recipe, why: "Built from how you cut the edits you approved: where you split, how much air you leave, your zooms and pace.",
   };
 }

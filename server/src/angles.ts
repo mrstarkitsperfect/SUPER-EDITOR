@@ -105,20 +105,22 @@ export function groupWords(g: MulticamGroup, media: MediaAsset[], prefer?: numbe
 export const NEUTRAL_GRADE: ColorGrade = { exposure: 0, contrast: 1, saturation: 1, temp: 0, tint: 0 }
 export const isNeutral = (x?: ColorGrade) => !x || (Math.abs(x.exposure) < 0.005 && Math.abs(x.contrast - 1) < 0.005 && Math.abs(x.saturation - 1) < 0.005 && Math.abs(x.temp) < 0.005 && Math.abs(x.tint) < 0.005)
 
-/** One file's full color: its camera's match, then the camera's adjustments, then the file's own. Null when untouched. */
-export function fixFor(g: MulticamGroup | undefined, assetId: string): ColorFix | null {
+/** Hand adjustments on top of a color fix. */
+function addGrade(f: ColorFix, x: ColorGrade) {
+  const gain = Math.pow(2, x.exposure)
+  f.r *= gain * (1 + 0.15 * x.temp)
+  f.g *= gain * (1 - 0.12 * x.tint)
+  f.b *= gain * (1 - 0.15 * x.temp)
+  f.contrast *= x.contrast
+  f.saturation = (f.saturation ?? 1) * x.saturation
+}
+
+/** One file's full color: its camera's match, then the camera's adjustments, the file's own, then the clip's. Null when untouched. */
+export function fixFor(g: MulticamGroup | undefined, assetId: string, clipGrade?: ColorGrade): ColorFix | null {
   const a = g?.angles.find((x) => angleClips(x).some((c) => c.assetId === assetId))
-  if (!g || !a) return null
-  const grades = [a.grade, g.fileGrade?.[assetId]].filter((x): x is ColorGrade => !isNeutral(x))
-  if (!a.color && !grades.length) return null
-  const f: ColorFix = { saturation: 1, ...(a.color ?? { r: 1, g: 1, b: 1, contrast: 1, brightness: 0 }) }
-  for (const x of grades) {
-    const gain = Math.pow(2, x.exposure)
-    f.r *= gain * (1 + 0.15 * x.temp)
-    f.g *= gain * (1 - 0.12 * x.tint)
-    f.b *= gain * (1 - 0.15 * x.temp)
-    f.contrast *= x.contrast
-    f.saturation = (f.saturation ?? 1) * x.saturation
-  }
+  const grades = [a?.grade, g?.fileGrade?.[assetId], clipGrade].filter((x): x is ColorGrade => !isNeutral(x))
+  if (!a?.color && !grades.length) return null
+  const f: ColorFix = { saturation: 1, ...(a?.color ?? { r: 1, g: 1, b: 1, contrast: 1, brightness: 0 }) }
+  for (const x of grades) addGrade(f, x)
   return f
 }
