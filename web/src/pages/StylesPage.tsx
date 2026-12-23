@@ -45,7 +45,8 @@ function ProfileEditor({ p, onSave }: { p: Preset; onSave: (profile: Partial<Sty
 export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notify }: Props) {
   const [open, setOpen] = useState<string | null>(null)
   const [newRule, setNewRule] = useState('')
-  const saveMemory = async (memory: string[]) => { await api.setMemory(memory); onChanged() }
+  const saveMemory = async (change: { memory?: string[]; told?: string[] }) => { await api.setMemory(change); onChanged() }
+  const told = learnings.told ?? []
   const [mode, setMode] = useState<'link' | 'upload'>('link')
   const [url, setUrl] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -112,17 +113,20 @@ export function StylesPage({ presets, learnings, aiOn, onChanged, onApply, notif
       <section className="card memory">
         <h2>What Stark Choppa has learned</h2>
         <p className="muted">
-          Every reference you study and every export you approve teaches the editor your taste. These rules go into every edit.
+          Every reference you study and every export you approve teaches the editor your taste. These rules go into every edit. You can also just say it while editing: "from now on, always…".
           {` ${learnings.examples.filter((e) => e.kind === 'reference').length} references studied · ${learnings.approvedCount} approved edits.`}
         </p>
-        {learnings.memory.length ? (
+        {learnings.memory.length + told.length ? (
           <ul className="memory-list">
+            {told.map((m, i) => (
+              <li key={`t${i}`}><span>{m} <em className="muted">you said so</em></span><button className="small ghost" title="Forget this" onClick={() => void saveMemory({ told: told.filter((_, j) => j !== i) })}>✕</button></li>
+            ))}
             {learnings.memory.map((m, i) => (
-              <li key={i}><span>{m}</span><button className="small ghost" title="Forget this" onClick={() => void saveMemory(learnings.memory.filter((_, j) => j !== i))}>✕</button></li>
+              <li key={i}><span>{m}</span><button className="small ghost" title="Forget this" onClick={() => void saveMemory({ memory: learnings.memory.filter((_, j) => j !== i) })}>✕</button></li>
             ))}
           </ul>
         ) : <p className="hint">Nothing yet. Study a reference or approve an export (the 👍 next to Download).</p>}
-        <form className="ref-row" onSubmit={(e) => { e.preventDefault(); if (newRule.trim()) { void saveMemory([...learnings.memory, newRule.trim()]); setNewRule('') } }}>
+        <form className="ref-row" onSubmit={(e) => { e.preventDefault(); if (newRule.trim()) { void saveMemory({ told: [newRule.trim(), ...told] }); setNewRule('') } }}>
           <input value={newRule} onChange={(e) => setNewRule(e.target.value)} placeholder='Teach it a rule, e.g. "Always put captions in the center"' />
           <button className="small">Add</button>
         </form>

@@ -1,6 +1,10 @@
 /* the same two files the export draws with, so text looks the same in both */
 @font-face { font-family: 'Inter'; font-weight: 800 900; src: url('/fonts/Inter-ExtraBold.ttf'); font-display: swap; }
 @font-face { font-family: 'Inter'; font-weight: 600 700; src: url('/fonts/Inter-SemiBold.ttf'); font-display: swap; }
+@font-face { font-family: 'Bebas Neue'; src: url('/fonts/BebasNeue-Regular.ttf'); }
+@font-face { font-family: 'Anton'; src: url('/fonts/Anton-Regular.ttf'); }
+@font-face { font-family: 'Choppa Serif Black'; src: url('/fonts/ChoppaSerif-Black.ttf'); }
+@font-face { font-family: 'Choppa Serif Italic'; src: url('/fonts/ChoppaSerif-Italic.ttf'); }
 :root {
   --bg: #0b0c0f;
   --panel: #14161b;
@@ -132,6 +136,7 @@ h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: v
 .frame-back { position: absolute; inset: 0; width: 100%; height: 100%; }
 .frame-empty { position: absolute; inset: 0; display: grid; place-content: center; color: var(--muted); font-size: 13px; padding: 20px; text-align: center; }
 .overlay-text { font-family: Inter, 'Arial Black', system-ui, sans-serif; line-height: 1.1; white-space: pre-wrap; max-width: 88%; pointer-events: none; -webkit-text-stroke: .045em #000; paint-order: stroke fill; text-shadow: 0 .06em .12em rgba(0,0,0,.55); }
+.overlay-note { border: 2px dashed currentColor; border-radius: .3em; padding: .3em .5em; background: rgba(0,0,0,.55); }
 .overlay-flash { position: absolute; inset: 0; pointer-events: none; }
 .caption { position: absolute; left: 6%; right: 6%; text-align: center; font-weight: 900; line-height: 1.1; pointer-events: none; -webkit-text-stroke: .08em #000; paint-order: stroke fill; }
 .caption-bottom { bottom: 8%; }
@@ -644,3 +649,26 @@ button.icon-only { display: inline-grid; place-items: center; padding: 6px 8px; 
 .talk-note { color: var(--muted); font-size: 11px; }
 @keyframes talk-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .talk-dot { animation: none; } }
+
+/* what the footage looks like */
+.rec { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--accent); border-radius: 10px; }
+.rec > strong { font-size: 14px; }
+.rec > .muted { font-size: 12px; }
+.rec ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rec li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line-2); border-radius: 8px; padding: 4px 8px 4px 4px; }
+.rec li.on { border-color: var(--accent); }
+.rec-pick { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: none; border: 0; padding: 6px; }
+.rec-pick span { font-size: 12px; font-weight: 400; }
+.rec-go { flex: none; }
+
+/* memes and finished videos */
+.memes { background: var(--panel); border: 1px solid var(--line-2); border-radius: 14px; padding: 16px; width: min(860px, 100%); display: flex; flex-direction: column; gap: 12px; }
+.memes-head, .memes-foot { display: flex; gap: 8px; align-items: center; }
+.memes-head h3 { margin: 0; }
+.memes-head input, .memes-foot input { flex: 1; min-width: 0; }
+.meme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; overflow: auto; min-height: 160px; }
+.meme-grid button { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; text-align: left; font-size: 12px; }
+.meme-grid button.on { border-color: var(--accent); }
+.meme-grid img { width: 100%; height: 96px; object-fit: contain; background: #000; border-radius: 6px; }
+.cut-pick { max-width: 260px; }
+.top button { white-space: nowrap; }

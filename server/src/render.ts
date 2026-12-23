@@ -8,9 +8,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, ExportNote, FlashItem, MediaAsset, SfxItem, Timeline, TimelineItem } from "../../shared/types.ts";
-import { clipFit } from "../../shared/frame.ts";
+import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, ExportNote, FlashItem, MediaAsset, SfxItem, TextItem, Timeline, TimelineItem } from "../../shared/types.ts";
+import { clipFit, pictureAt, skipInto, speedOf } from "../../shared/frame.ts";
 import { type Ctx, fileBoundaries, mainTrack, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
+import { textArea } from "../../shared/textlook.ts";
 import { fixFor } from "./angles.ts";
 import { FONTS_DIR, buildAss, fontsAvailable } from "./ass.ts";
 import { HDR_TO_SDR, hasFilter, probe, run } from "./ffmpeg.ts";
@@ -77,7 +78,8 @@ export function sliceTimeline(tl: Timeline, from: number, to: number): Timeline 
     const a = Math.max(from, it.start), b = Math.min(to, it.start + it.duration);
     if (b - a < 0.02) return [];
     const o = { ...it, start: a - from, duration: b - a } as TimelineItem;
-    if (o.type === "clip" || o.type === "audio") o.srcIn += a - it.start;
+    if (o.type === "clip") skipInto(o, a - it.start);
+    else if (o.type === "audio") o.srcIn += a - it.start;
     if ((o.type === "clip" || o.type === "audio") && a > it.start) o.fadeIn = 0;
     if ((o.type === "clip" || o.type === "audio") && b < it.start + it.duration) o.fadeOut = 0;
     return [o];
@@ -113,16 +115,17 @@ function planShots(tl: Timeline, ctx: Ctx, fps: number, total: number): Shot[] {
     if (endF <= at) continue;
     black(at);
     // a multicam clip can cross the point where a camera's file ends or another starts: each side reads its own file
-    const edges = [...fileBoundaries(c, c.srcIn, c.srcIn + c.duration, ctx).map((x) => Math.round((c.start + x - c.srcIn) * fps)).filter((f) => f > at && f < endF), endF];
+    const v = speedOf(c);
+    const edges = [...fileBoundaries(c, c.srcIn, c.srcIn + c.duration * v, ctx).map((x) => Math.round((c.start + (x - c.srcIn) / v) * fps)).filter((f) => f > at && f < endF), endF];
     const first = at;
     for (const edge of edges) {
       while (at < edge) {
         const to = edge - at > maxF * 1.3 ? at + maxF : edge;
         // look the source up in the middle of the stretch, so a boundary rounded to a frame can't pick the wrong side
         const mid = (at + to) / 2 / fps;
-        const r = resolveSource(c, c.srcIn + (mid - c.start), ctx);
+        const r = resolveSource(c, pictureAt(c, mid), ctx);
         shots.push({
-          from: at, to, asset: r?.asset, time: r ? r.time - (mid - at / fps) : 0, clip: c,
+          from: at, to, asset: r?.asset, time: r ? r.time - (mid - at / fps) * v : 0, clip: c,
           fadeIn: at === first ? Math.min(c.fadeIn ?? 0, c.duration / 2) : 0,
           fadeOut: to === endF ? Math.min(c.fadeOut ?? 0, c.duration / 2) : 0,
         });
@@ -145,18 +148,24 @@ function shotFilter(s: Shot, input: number, out: string, ctx: Ctx, W: number, H:
   const conv = a.sdMatrix && !a.hdr ? ":in_color_matrix=bt601:out_color_matrix=bt709" : "";
   const g = c.multicamId ? ctx.multicams.find((m) => m.id === c.multicamId) : undefined;
   const fix = fixFor(g, a.id, c.grade);
-  // shrink first, then convert HDR: the conversion is slow at 4K
-  const colour = (a.hdr ? `,${HDR_TO_SDR(a.hdr)}` : "") + (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p,setsar=1";
   const z = Math.max(1, c.zoom || 1);
-  const pre = `[${input}:v:0]fps=${fpsExpr}:start_time=0`;
+  const v = speedOf(c);
+  // slow motion from a file without enough frames: the ones in between are worked out from how things move.
+  // Blending neighbours instead shows two faces at once. It is slow work, so it never works on more than 720p.
+  const slow = v < 0.99 && (a.fps || 30) * v < fps * 0.9;
+  const pre = `[${input}:v:0]${v !== 1 ? `setpts=(PTS-STARTPTS)/${v.toFixed(4)},` : ""}` +
+    (slow ? `scale=w='iw*min(1,min(max(${W}/iw,${H}/ih),720/min(iw,ih)))':h=-2${conv}${a.hdr ? `,${HDR_TO_SDR(a.hdr)}` : ",format=yuv420p"},minterpolate=fps=${fpsExpr}:mi_mode=mci:mc_mode=obmc:me_mode=bilat:me=epzs,` : "") +
+    `fps=${fpsExpr}:start_time=0`;
+  // shrink first, then convert HDR: the conversion is slow at 4K
+  const colour = (a.hdr && !slow ? `,${HDR_TO_SDR(a.hdr)}` : "") + (fix ? `,${colorFixFilter(fix)}` : "") + ",format=yuv420p,setsar=1";
   let pic: string;
   if (clipFit(c, a, W / H) === "blur") {
     const sw = even(W / 8), sh = even(H / 8);
-    pic = `${pre},scale=${even(W)}:${even(H * z)}:force_original_aspect_ratio=decrease:force_divisible_by=2${conv}${colour},split[${out}a][${out}b];` +
+    pic = `${pre},scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=decrease:force_divisible_by=2${slow ? "" : conv}${colour},split[${out}a][${out}b];` +
       `[${out}a]scale=${sw}:${sh}:force_original_aspect_ratio=increase,crop=${sw}:${sh},gblur=sigma=6,eq=brightness=-0.12:saturation=0.85,scale=${W}:${H}:flags=bilinear,setsar=1[${out}c];` +
       `[${out}b]crop=w='min(iw,${W})':h='min(ih,${H})'[${out}d];[${out}c][${out}d]overlay=(W-w)/2:(H-h)/2:shortest=1`;
   } else {
-    pic = `${pre},scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=increase${conv},crop=${W}:${H}${colour}`;
+    pic = `${pre},scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=increase${slow ? "" : conv},crop=${W}:${H}${colour}`;
   }
   const d = frames / fps;
   return pic +
@@ -279,7 +288,9 @@ async function renderPiece(
     tracks: tl.tracks.map((t) => ({ ...t, items: t.id === "V1" ? [] : t.items.filter((i) => ids.has(i.id)).map((i) => ({ ...i, start: i.start + shift })) })),
     captionCues: cues.map((c) => ({ ...c, start: c.start + shift, end: c.end + shift })),
   };
-  const ass = buildAss(local, W, H, roll, roll + E - S);
+  // words sit on the real picture, which only the whole edit knows (a title can run over several shots)
+  const areas = new Map(tl.tracks.flatMap((t) => t.items).filter((i): i is TextItem => i.type === "text" && ids.has(i.id)).map((i) => [i.id, textArea(i, tl, (c) => resolveSource(c, c.srcIn, ctx)?.asset, W / H)]));
+  const ass = buildAss(local, W, H, roll, roll + E - S, (i) => areas.get(i.id)!);
 
   const args: string[] = [], filters: string[] = [], stamps: unknown[] = [];
   let input = 0;
@@ -287,7 +298,7 @@ async function renderPiece(
     const d = s.to - s.from;
     if (!s.asset) { filters.push(`color=c=black:s=${W}x${H}:r=${expr},trim=end_frame=${d},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[v${i}]`); return `[v${i}]`; }
     const file = assetPath(s.asset);
-    args.push("-ss", n(Math.max(0, s.time)), "-t", n(d / fps + 0.5), "-i", file);
+    args.push("-ss", n(Math.max(0, s.time)), "-t", n((d / fps) * speedOf(s.clip!) + 0.5), "-i", file);
     const st = fs.statSync(file);
     stamps.push([file, st.size, Math.round(st.mtimeMs)]);
     filters.push(shotFilter(s, input++, `v${i}`, ctx, W, H, expr, fps));
@@ -338,7 +349,7 @@ async function renderPiece(
     const bad: Shot[] = [];
     for (const s of piece.shots) {
       if (!s.asset) continue;
-      const t = await run("ffmpeg", ["-hide_banner", "-ss", n(Math.max(0, s.time)), "-t", n((s.to - s.from) / fps + 0.5), "-i", assetPath(s.asset), "-filter_complex", shotFilter(s, 0, "o", ctx, W, H, expr, fps), "-map", "[o]", "-f", "null", "-"]);
+      const t = await run("ffmpeg", ["-hide_banner", "-ss", n(Math.max(0, s.time)), "-t", n(((s.to - s.from) / fps) * speedOf(s.clip!) + 0.5), "-i", assetPath(s.asset), "-filter_complex", shotFilter(s, 0, "o", ctx, W, H, expr, fps), "-map", "[o]", "-f", "null", "-"]);
       const c = Number([...t.stderr.matchAll(/frame=\s*(\d+)/g)].pop()?.[1] ?? 0);
       if (t.code !== 0 || c !== s.to - s.from) bad.push(s);
     }

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FsEntry, MediaAsset, StorageReport } from "../../shared/types.ts";
-import { HDR_TO_SDR, probe, run } from "./ffmpeg.ts";
+import { HDR_LOOK, HDR_TO_SDR, probe, run } from "./ffmpeg.ts";
+import { PHOTO_EXT } from "./photo.ts";
 import { DATA_DIR, DIRS, assetPath, db, fileFromUrl, urlFor } from "./store.ts";
 
 export const MEDIA_EXT = /\.(mp4|mov|m4v|mkv|webm|avi|wmv|mts|m2ts|mxf|mpg|mpeg|3gp|flv|ts|wav|mp3|m4a|aac|flac|ogg|opus|wma|aif|aiff)$/i;
@@ -133,8 +134,35 @@ export async function makePreview(a: MediaAsset, onProgress?: (p: number, m: str
   if (r.code !== 0) r = await make([]);
   if (r.code !== 0) { fs.rmSync(tmp, { force: true }); throw new Error(`Couldn't make a preview of ${a.name}: ${r.stderr.slice(-300)}`); }
   fs.renameSync(tmp, out);
+  if (a.hdr) a.hdrLook = HDR_LOOK;
   a.preview = `${urlFor(out)}?v=${Date.now().toString(36)}`;
   return a.preview;
+}
+
+/**
+ * Turns a clip that was filmed sideways, clockwise by 90, 180 or 270 degrees. Only the "which way is up" note in the file changes,
+ * so it takes a second and loses no quality. A linked original is never touched: the turned clip is a copy inside the project.
+ */
+export async function turnVideo(a: MediaAsset, clockwise: number) {
+  const by = ((Math.round(clockwise / 90) * 90) % 360 + 360) % 360;
+  if (!by) return a;
+  if (a.hasVideo === false) throw new Error(`${a.name} has no picture`);
+  const src = assetPath(a);
+  const j = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream_side_data=rotation:stream_tags=rotate", "-of", "json", src]);
+  const s = (JSON.parse(j.stdout.toString() || "{}").streams ?? [])[0];
+  const now = Number(s?.side_data_list?.find((x: { rotation?: number }) => x.rotation != null)?.rotation ?? 0); // counts the other way round
+  const ext = /^\.(mov|m4v)$/i.test(path.extname(src)) ? path.extname(src) : ".mp4";
+  const dest = path.join(DIRS.media, `${a.id}-turned-${Date.now().toString(36)}${ext}`);
+  const r = await run("ffmpeg", ["-y", "-v", "error", "-display_rotation:v:0", String(((now - by) % 360 + 540) % 360 - 180), "-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", dest]);
+  if (r.code !== 0) { fs.rmSync(dest, { force: true }); throw new Error(`Couldn't turn ${a.name}: ${r.stderr.slice(-300)}`); }
+  if (!a.srcPath) fs.rmSync(src, { force: true });
+  delete a.srcPath;
+  a.url = urlFor(dest);
+  a.turned = ((a.turned ?? 0) + by) % 360 || undefined;
+  const info = await probe(dest);
+  a.width = info.width; a.height = info.height;
+  if (a.preview) { delete a.preview; await makePreview(a); }
+  return a;
 }
 
 /** Point an asset at its full-quality original on disk again (after shrinking or a moved drive). */
@@ -181,7 +209,7 @@ export function mediaUnder(dir: string, limit = 2000): string[] {
       if (out.length >= limit || /^[.$]/.test(e.name) || /^(node_modules|__MACOSX)$/.test(e.name)) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) { if (depth < 6 && path.resolve(p) !== DATA_DIR) walk(p, depth + 1); }
-      else if (MEDIA_EXT.test(e.name)) out.push(p);
+      else if (MEDIA_EXT.test(e.name) || PHOTO_EXT.test(e.name)) out.push(p);
     }
   };
   walk(path.resolve(dir), 0);
@@ -212,7 +240,7 @@ export function listDir(dir?: string): { path: string | null; parent: string | n
     if (e.name.startsWith(".") || e.name.startsWith("$")) continue;
     const p = path.join(abs, e.name);
     if (e.isDirectory()) entries.push({ name: e.name, path: p, dir: true });
-    else if (MEDIA_EXT.test(e.name)) entries.push({ name: e.name, path: p, dir: false, media: true, bytes: size(p) });
+    else if (MEDIA_EXT.test(e.name) || PHOTO_EXT.test(e.name)) entries.push({ name: e.name, path: p, dir: false, media: true, bytes: size(p) });
   }
   entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.dir ? -1 : 1));
   const parent = path.dirname(abs);

@@ -1,7 +1,8 @@
 import { AudioMeter, masterBus } from './AudioMeter'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
-import { clipFit } from '../../../shared/frame'
+import { UNDER_NAME, clipFit, speedOf, textEdges } from '../../../shared/frame'
+import { textArea, textParts } from '../../../shared/textlook'
 import type { SfxInfo } from '../api'
 import { aspectRatio, captionCues, counterText, duration, flatClips, itemAt, playUrl, resolveAudio, resolveClip, type Sources } from '../timeline'
 
@@ -19,6 +20,8 @@ interface Props {
   onRegions: (r: Region[]) => void
   /** A file's picture can't be shown by the browser (or the file is gone). */
   onUnplayable?: (assetId: string) => void
+  /** A text on the picture was clicked; twice means the user wants to retype it. */
+  onPickText?: (id: string, type: boolean) => void
 }
 
 const ANIM = 0.35
@@ -81,23 +84,45 @@ function setRoute(r: Route, a: AudioSettings | undefined, gain: number) {
   r.gain.gain.value = gain * Math.pow(10, (a?.gainDb ?? 0) / 20) * (squeeze ? 1.5 : 1)
 }
 
-function placement(p: Position): React.CSSProperties {
+/** Where a text hangs: inside the part of the frame that is real picture (`a`), the same as the export. */
+function placement(p: Position, ratio: number, a: Region): React.CSSProperties {
   const [v, h] = p === 'center' ? ['center', 'center'] : p.split('-')
-  const s: React.CSSProperties = { position: 'absolute' }
-  if (h === 'left') s.left = '6%'
-  else if (h === 'right') s.right = '6%'
-  else { s.left = 0; s.right = 0; s.maxWidth = '100%'; s.padding = '0 6%'; s.textAlign = 'center' }
-  if (v === 'top') s.top = '7%'
-  else if (v === 'bottom') s.bottom = '10%'
-  else { s.top = '50%' }
+  const s: React.CSSProperties = { position: 'absolute' }, edge = textEdges(ratio)
+  const left = a.x + a.w * 0.06, right = 1 - a.x - a.w * 0.94, top = Math.max(edge.top, a.y + a.h * 0.05), bottom = Math.min(edge.bottom, a.y + a.h * 0.95)
+  if (h === 'left') { s.left = `${left * 100}%`; s.maxWidth = `${a.w * 88}%` }
+  else if (h === 'right') { s.right = `${right * 100}%`; s.maxWidth = `${a.w * 88}%`; s.textAlign = 'right' }
+  else { s.left = `${left * 100}%`; s.right = `${right * 100}%`; s.maxWidth = '100%'; s.textAlign = 'center' }
+  if (v === 'top') s.top = `${top * 100}%`
+  else if (v === 'bottom') s.bottom = `${(1 - bottom) * 100}%`
+  else { s.top = `${(a.y + a.h / 2) * 100}%` }
   return s
 }
 
-function TextOverlay({ it, t, frameH, frameW }: { it: TextItem; t: number; frameH: number; frameW: number }) {
+/** Name tags, family names, chapter titles and memes, from the same description the export draws. */
+function LookText({ it, w, h }: { it: TextItem; w: number; h: number }) {
+  const side = it.position.split('-')[1] ?? 'center'
+  return (
+    <span style={{ display: 'flex', flexDirection: 'column', alignItems: side === 'left' ? 'flex-start' : side === 'right' ? 'flex-end' : 'center' }}>
+      {textParts(it, w, h).map((p, i) => (
+        <span key={i} style={{
+          display: 'block', whiteSpace: 'pre', marginTop: p.gap, padding: p.pad, background: p.plate, color: p.color, textAlign: side as 'left',
+          fontFamily: p.font.css, fontSize: p.px, lineHeight: p.font.line, fontWeight: p.font.css === 'Inter' ? 600 : 400, letterSpacing: p.spread,
+          ...(p.plate ? { textShadow: 'none' } : { WebkitTextStroke: `${p.edge * 2}px rgba(0,0,0,.85)`, paintOrder: 'stroke fill', textShadow: `${p.px / 22}px ${p.px / 22}px ${p.px / 40}px rgba(0,0,0,.6)${p.halo ? `, 0 0 ${p.px * 0.35}px rgba(0,0,0,.55), 0 0 ${p.px * 0.35}px rgba(0,0,0,.45)` : ''}` }),
+        }}>{p.lines.join('\n')}</span>
+      ))}
+    </span>
+  )
+}
+
+function TextOverlay({ it, t, frameH, frameW, area, onPick }: { it: TextItem; t: number; frameH: number; frameW: number; area: Region; onPick?: (type: boolean) => void }) {
+  const look = it.look && !it.counter ? it.look : undefined
   const pin = clamp01((t - it.start) / ANIM)
   const pout = clamp01((t - (it.start + it.duration - ANIM)) / ANIM)
   let ty = 0, tx = 0, scale = 1, opacity = 1
   const travel = frameH * 0.6
+  if (look === 'name-tag') { if (it.animIn !== 'none') { tx -= (1 - pin) * frameW * 0.12; opacity *= pin } if (it.animOut !== 'none') opacity *= 1 - pout }
+  else if (look) { if (it.animIn !== 'none') opacity *= pin; if (it.animOut !== 'none') opacity *= 1 - pout; if (look === 'meme' && it.animIn !== 'none') scale *= 1.15 - 0.15 * clamp01(pin * 2) }
+  else {
   if (it.animIn === 'drop-down') ty -= (1 - easeOut(pin)) * travel
   if (it.animIn === 'slide-left') tx += (1 - easeOut(pin)) * frameW
   if (it.animIn === 'fade') opacity *= pin
@@ -106,13 +131,18 @@ function TextOverlay({ it, t, frameH, frameW }: { it: TextItem; t: number; frame
   if (it.animOut === 'fade') opacity *= 1 - pout
   if (it.animOut === 'pop') { scale *= 1 - 0.7 * pout; opacity *= 1 - pout }
   if (it.animOut === 'slide-left') tx -= easeOut(pout) * frameW
-  const base = placement(it.position)
-  const centerY = base.top === '50%' ? ' translateY(-50%)' : ''
+  }
+  const base = placement(it.position, frameW / Math.max(1, frameH), area)
+  const centerY = it.position.startsWith('center') ? ' translateY(-50%)' : ''
   return (
     <div
-      className="overlay-text"
+      className={it.note ? 'overlay-text overlay-note' : 'overlay-text'}
+      title={onPick ? 'Click to select, double-click to retype' : undefined}
+      onClick={() => onPick?.(false)}
+      onDoubleClick={() => onPick?.(true)}
       style={{
         ...base,
+        ...(onPick ? { pointerEvents: 'auto', cursor: 'text' } : {}),
         fontSize: (frameH * it.size) / 100,
         color: it.color,
         fontWeight: it.bold ? 900 : 600,
@@ -121,11 +151,13 @@ function TextOverlay({ it, t, frameH, frameW }: { it: TextItem; t: number; frame
         transformOrigin: 'center',
       }}
     >
-      {it.layout === 'stacked' && it.counter && it.text.replace('{n}', '').trim() ? (
+      {look ? <LookText it={it} w={frameW * area.w} h={frameH} /> : it.layout === 'stacked' && it.counter && it.text.replace('{n}', '').trim() ? (
         <span className="stacked">
           <small>{it.text.replace('{n}', '').trim()}</small>
           <span>{counterText({ ...it, text: '{n}' }, t)}</span>
         </span>
+      ) : it.layout === 'name' && it.text.includes('\n') ? (
+        <>{it.text.split('\n')[0]}<div style={{ fontSize: `${UNDER_NAME}em`, fontWeight: 600 }}>{it.text.split('\n').slice(1).join('\n')}</div></>
       ) : counterText(it, t)}
     </div>
   )
@@ -191,7 +223,7 @@ function RegionLayer({ regions, drawing, onRegions }: { regions: Region[]; drawi
   )
 }
 
-export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onPlayingChange, drawing, regions, onRegions, onUnplayable }: Props) {
+export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onPlayingChange, drawing, regions, onRegions, onUnplayable, onPickText }: Props) {
   const frameRef = useRef<HTMLDivElement>(null)
   const videos = useRef(new Map<string, HTMLVideoElement>())
   const [frame, setFrame] = useState({ w: 640, h: 360 })
@@ -239,6 +271,20 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
   const colorFixes: [string, ColorFix][] = resolved?.color ? [['now', resolved.color]] : []
   const heard = clip?.type === 'clip' ? resolveAudio(clip, playhead, sources) : null
 
+  // the picture on screen: the last one that was really ready, so a slow file never shows as black
+  const front = useRef<{ id: string; style: React.CSSProperties } | null>(null)
+  const hold = useRef<{ clip: string; since: number; over?: boolean } | null>(null)
+  const [, redraw] = useState(0)
+
+  const shaking = timeline.tracks.some((t) => t.kind === 'video' && !t.hidden && t.items.some((i) => i.type === 'effect' && i.effect === 'shake' && playhead >= i.start && playhead < i.start + i.duration))
+  const shake = shaking ? `translate(${(Math.sin(playhead * 47) * frame.w * 0.015).toFixed(1)}px, ${(Math.cos(playhead * 39) * frame.h * 0.015).toFixed(1)}px) ` : ''
+  const pictureStyle: React.CSSProperties = {
+    opacity: 1,
+    transform: `${shake}scale(${(clip?.zoom ?? 1) * (shaking ? 1.04 : 1)})`,
+    filter: `${resolved?.color ? 'url(#cf-now) ' : ''}${colorFilter(timeline.color)}`,
+    objectFit: blurFit ? 'contain' : 'cover',
+  }
+
   // ---- playback clock ----
   const clock = useRef({ startWall: 0, startT: 0 })
   const audioCtx = useRef<AudioContext | null>(null)
@@ -275,9 +321,11 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
         }
       }
     })()
-    let raf = 0
+    let raf = 0, last = clock.current.startT
     const tick = () => {
-      const t = clock.current.startT + (performance.now() - clock.current.startWall) / 1000
+      // the next picture is still loading: wait for it instead of playing on over nothing
+      if (hold.current && !hold.current.over) { clock.current.startWall = performance.now() - (last - clock.current.startT) * 1000; redraw((n) => n + 1); raf = requestAnimationFrame(tick); return }
+      const t = last = clock.current.startT + (performance.now() - clock.current.startWall) / 1000
       if (t >= total) {
         onTime(total)
         onPlayingChange(false)
@@ -303,6 +351,16 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     // is anyone talking right now? (lowers ducking music)
     const env = mainAsset?.analysis?.envelope
     const talking = !!env?.length && (env[Math.floor(heard!.time * 10)] ?? 0) > 0.12
+    const lead = resolved && resolved.time >= 0 ? videos.current.get(resolved.asset.id) : undefined
+    const ready = !lead || (lead.readyState >= 2 && !lead.seeking && Math.abs(lead.currentTime - resolved!.time) < 0.5)
+    if (!lead) front.current = null
+    else if (ready) front.current = { id: resolved!.asset.id, style: pictureStyle }
+    if (ready || !playing || lead?.error) hold.current = null
+    else if (hold.current?.clip !== clip?.id) hold.current = { clip: clip!.id, since: performance.now() }
+    // a file that takes this long isn't coming: move on
+    if (hold.current && performance.now() - hold.current.since > 6000) hold.current.over = true
+    const held = !!hold.current && !hold.current.over
+    if (ctx && playing && (held ? ctx.state === 'running' : ctx.state === 'suspended')) void (held ? ctx.suspend() : ctx.resume())
     for (const [aid, v] of videos.current) {
       const pic = resolved?.asset.id === aid && resolved.time >= 0
       const dlg = mainAsset?.id === aid
@@ -328,7 +386,9 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
       if (route) { v.muted = level === 0; v.volume = 1; setRoute(route, dlg ? timeline.audio : undefined, level) }
       else { v.muted = level === 0; v.volume = Math.min(1, level) }
       const drift = Math.abs(v.currentTime - target)
-      if (playing) {
+      const rate = pic && clip ? speedOf(clip) : 1
+      if (v.playbackRate !== rate) v.playbackRate = rate
+      if (playing && !held) {
         if (drift > 0.25) v.currentTime = target
         if (v.paused) void v.play().catch(() => {})
       } else {
@@ -344,9 +404,6 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
     }
   })
 
-  const zoom = clip?.zoom ?? 1
-  const shaking = timeline.tracks.some((t) => t.kind === 'video' && !t.hidden && t.items.some((i) => i.type === 'effect' && i.effect === 'shake' && playhead >= i.start && playhead < i.start + i.duration))
-  const shake = shaking ? `translate(${(Math.sin(playhead * 47) * frame.w * 0.015).toFixed(1)}px, ${(Math.cos(playhead * 39) * frame.h * 0.015).toFixed(1)}px) ` : ''
   const overlays = timeline.tracks
     .filter((t) => t.kind === 'video' && t.id !== 'V1' && !t.hidden)
     .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
@@ -371,25 +428,23 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
             onError={() => onUnplayable?.(a.id)}
             onLoadedMetadata={(e) => { if (!e.currentTarget.videoWidth) onUnplayable?.(a.id) }}
             className="frame-video"
-            style={{
-              opacity: resolved?.asset.id === a.id && resolved.time >= 0 ? 1 : 0,
-              transform: `${shake}scale(${zoom * (shaking ? 1.04 : 1)})`,
-              filter: `${resolved?.color && resolved.asset.id === a.id ? 'url(#cf-now) ' : ''}${colorFilter(timeline.color)}`,
-              objectFit: blurFit && resolved?.asset.id === a.id ? 'contain' : 'cover',
-            }}
+            onSeeked={() => { if (!playing) redraw((n) => n + 1) }}
+            onLoadedData={() => { if (!playing) redraw((n) => n + 1) }}
+            style={resolved && resolved.time >= 0 && (front.current?.id ?? resolved.asset.id) === a.id ? (resolved.asset.id === a.id ? pictureStyle : front.current!.style) : { opacity: 0 }}
           />
         ))}
         {clip && (clip.fadeIn || clip.fadeOut) ? <div className="overlay-flash" style={{ background: '#000', opacity: 1 - Math.min(clip.fadeIn ? clamp01((playhead - clip.start) / clip.fadeIn) : 1, clip.fadeOut ? clamp01((clip.start + clip.duration - playhead) / clip.fadeOut) : 1) }} /> : null}
         {!clip && <div className="frame-empty">{v1?.items.length ? '' : 'Drop your videos anywhere to start'}</div>}
         {overlays.map((it) =>
-          it.type === 'text' ? <TextOverlay key={it.id} it={it} t={playhead} frameH={frame.h} frameW={frame.w} />
+          it.type === 'text' ? <TextOverlay key={it.id} it={it} t={playhead} frameH={frame.h} frameW={frame.w} onPick={onPickText && !drawing ? (type) => onPickText(it.id, type) : undefined}
+            area={textArea(it, timeline, (c) => resolveClip(c, c.start, sources)?.asset, aspectRatio(timeline.aspect))} />
             : it.type === 'effect' ? <EffectOverlay key={it.id} fx={it} t={playhead} />
             : it.type === 'flash' ? <div key={it.id} className="overlay-flash" style={{ background: it.color, opacity: 0.92 * (1 - clamp01((playhead - it.start) / it.duration) * 0.6) }} />
               : null,
         )}
         <RegionLayer regions={regions} drawing={drawing} onRegions={onRegions} />
         {cue && (
-          <div className={`caption caption-${timeline.captions.style} caption-${timeline.captions.position}`} style={{ fontSize: frame.h * (timeline.captions.style === 'subtle' ? 0.042 : 0.065) }}>
+          <div className={`caption caption-${timeline.captions.style} caption-${timeline.captions.position}`} style={{ fontSize: timeline.captions.style === 'subtle' ? Math.min(frame.h * 0.042, frame.w * 0.055) : Math.min(frame.h * 0.065, frame.w * 0.105) }}>
             {timeline.captions.style === 'subtle' ? cue.text : cue.text.toUpperCase()}
           </div>
         )}

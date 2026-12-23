@@ -7,6 +7,7 @@ import type {
   Timeline, TimelineItem, Track, Transcript,
 } from "../../shared/types.ts";
 import { podcastEdit, type PodcastBounds } from "./podcast.ts";
+import { footageAspect, skipInto, speedOf } from "../../shared/frame.ts";
 import { id } from "./store.ts";
 
 export interface Ctx {
@@ -87,11 +88,12 @@ export function resolveSource(clip: Pick<ClipItem, "assetId" | "multicamId" | "a
 }
 
 /** Where a clip's sound comes from: the group's main audio angle when one is set, else the clip's own source. */
-export function resolveAudio(clip: Pick<ClipItem, "assetId" | "multicamId" | "angle" | "sound">, t: number, ctx: Ctx): (Resolved & { angle?: number }) | null {
+export function resolveAudio(clip: Pick<ClipItem, "assetId" | "multicamId" | "angle" | "sound" | "speed">, t: number, ctx: Ctx): (Resolved & { angle?: number }) | null {
   if (clip.sound) {
     const asset = ctx.media.find((m) => m.id === clip.sound!.assetId);
     return asset ? { asset, time: t + clip.sound.offset } : null;
   }
+  if (speedOf(clip) !== 1) return null; // slowed or sped up: the picture's own sound is off
   if (clip.assetId) {
     const asset = ctx.media.find((m) => m.id === clip.assetId);
     return asset ? { asset, time: t } : null;
@@ -139,7 +141,7 @@ export function sourceTranscript(clip: ClipItem, ctx: Ctx): { transcript?: Trans
 export function timelineWords(tl: Timeline, ctx: Ctx) {
   const words: { text: string; start: number; end: number }[] = [];
   for (const it of mainTrack(tl).items) {
-    if (it.type !== "clip") continue;
+    if (it.type !== "clip" || (speedOf(it) !== 1 && !it.sound)) continue;
     const { transcript, shift } = sourceTranscript(it, ctx);
     if (!transcript) continue;
     const a = it.srcIn, b = it.srcIn + it.duration;
@@ -203,6 +205,8 @@ export function appendSource(tl: Timeline, src: { assetId?: string; multicamId?:
   const cams = g ? flatClips(g).filter((c) => isVideo(ctx.media.find((m) => m.id === c.assetId))) : [];
   const lead = cams.length ? Math.max(0, Math.min(...cams.map((c) => c.offset))) : 0;
   if (dur - lead <= 0) return;
+  // the first clip sets the shape of the video, unless a shape was already picked
+  if (!v1.items.length && tl.aspect === "16:9") tl.aspect = footageAspect(asset ? [asset] : cams.flatMap((c) => ctx.media.find((m) => m.id === c.assetId) ?? [])) ?? tl.aspect;
   v1.items.push({
     id: id("it"), type: "clip", start: round(start), duration: round(dur - lead), srcIn: round(lead), zoom: 1, volume: 1,
     ...(src.assetId ? { assetId: src.assetId } : { multicamId: src.multicamId, angle: mainOf(src.multicamId, ctx) }),
@@ -426,6 +430,6 @@ export function splitAt(tl: Timeline, trackId: string, time: number) {
   const offset = time - it.start;
   const left = { ...it, duration: round(offset) };
   const right = { ...it, id: id("it"), start: round(time), duration: round(it.duration - offset) } as TimelineItem;
-  if (right.type === "clip") right.srcIn = round((it as ClipItem).srcIn + offset);
+  if (right.type === "clip") skipInto(right, offset);
   t.items.splice(idx, 1, left as TimelineItem, right);
 }

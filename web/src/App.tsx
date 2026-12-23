@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipItem, ClipSuggestion, EditResult, ExportResult, MulticamGroup, Region, SyncMethod, Timeline } from '../../shared/types'
 import { api, isMediaFile, isVideoLink, waitJob, type AppState, type GroupChange } from './api'
 import { MulticamEditor } from './components/MulticamEditor'
+import { Memes } from './components/Memes'
 import { AutoEdit, type AutoEditOptions } from './components/AutoEdit'
 import { Activity, type Upload } from './components/Activity'
 import { StylePanel } from './components/StylePanel'
@@ -35,6 +36,11 @@ export default function App() {
   const [playhead, setPlayhead] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
+  /** A click on words in the picture selects them; a double click puts the cursor in their text box. */
+  const pickText = (id: string, type: boolean) => {
+    setSelected([id])
+    if (type) { setPlaying(false); setTimeout(() => { const el = document.getElementById('text-words') as HTMLTextAreaElement | null; el?.focus(); el?.select() }, 60) }
+  }
   const [progress, setProgress] = useState<Record<string, string>>({})
   const [promptBusy, setPromptBusy] = useState<string | null>(null)
   const [promptResult, setPromptResult] = useState<EditResult | null>(null)
@@ -54,10 +60,13 @@ export default function App() {
   const [binTab, setBinTab] = useState<BinTab>('media')
   const [copiedStyleId, setCopiedStyleId] = useState<string | null>(null)
   const [incomingRef, setIncomingRef] = useState<{ url?: string; file?: File; n: number } | null>(null)
+  const [memesOpen, setMemesOpen] = useState(false)
+  const [memeBusy, setMemeBusy] = useState(false)
   const [autoOpen, setAutoOpen] = useState<{ presetId?: string } | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
+  const editFile = useRef<HTMLInputElement>(null)
   const [relinkId, setRelinkId] = useState<string | null>(null)
   const [mcEditId, setMcEditId] = useState<string | null>(null)
   // DaVinci-style multicam view: every angle large on the left, the program on the right
@@ -429,6 +438,7 @@ export default function App() {
       const { jobId } = await api.autoEdit(o)
       const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
       replaceTimeline(r.timeline)
+      await refresh() // a series brings several videos to switch between
       setPromptResult(r)
       setPlayhead(0)
       setSelected([])
@@ -549,6 +559,39 @@ export default function App() {
     const t = setTimeout(() => { if (talkBusy.current) return; const q = talkQueue.current.shift(); if (q) onSay(q.raw, q.id) }, 60)
     return () => clearTimeout(t)
   })
+
+  const saveEditFile = async () => {
+    if (!tl) return
+    try {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(await api.saveEdit(tl))], { type: 'application/json' }))
+      const a = Object.assign(document.createElement('a'), { href: url, download: `${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.edit.json` })
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+  const openCut = async (cutId: string) => {
+    if (!tl) return
+    try {
+      const r = await api.openCut(cutId, tl)
+      // another video: its own undo history starts here
+      setTl(r.timeline); setPast([]); setFuture([]); setSelected([]); setPlaying(false); setPlayhead(0)
+      await refresh()
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+  const insertMeme = async (meme: string, cutaway: boolean, text: string) => {
+    if (!tl) return
+    setMemeBusy(true)
+    try { replaceTimeline((await api.insertMeme({ meme, timeline: tl, at: playhead, cutaway, text })).timeline); await refresh(); setMemesOpen(false) }
+    catch (e) { notify((e as Error).message, 'error') } finally { setMemeBusy(false) }
+  }
+  const openEditFile = async (f: File) => {
+    try {
+      const r = await api.openEdit(JSON.parse(await f.text()))
+      replaceTimeline(r.timeline)
+      await refresh()
+      notify(r.missing.length ? `Opened, but ${r.missing.length} file${r.missing.length === 1 ? ' is' : 's are'} not in the media bin: ${r.missing.slice(0, 4).join(', ')}${r.missing.length > 4 ? '…' : ''}. Link them, then open the edit again.` : 'Edit opened. Undo brings the old one back.', r.missing.length ? 'error' : 'ok')
+    } catch (e) { notify(e instanceof SyntaxError ? "That file isn't an edit file" : (e as Error).message, 'error') }
+  }
 
   const applyPreset = async (presetId: string) => {
     setTab('edit')
@@ -689,6 +732,7 @@ export default function App() {
   if (!state || !tl) {
     return <div className="loading"><div className="logo big">Stark Choppa</div><p>Connecting to the server…</p></div>
   }
+  const ownMedia = state.media.filter((m) => !m.builtIn) // not the songs and memes the editor fetched
 
   return (
     <div className="app">
@@ -704,6 +748,11 @@ export default function App() {
             </button>
           ))}
         </nav>
+        {state.cuts?.length > 1 && (
+          <select className="cut-pick" value={state.cutId ?? ''} onChange={(e) => void openCut(e.target.value)} title="Your finished videos of this footage. Changes to each one are kept">
+            {state.cuts.map((c) => <option key={c.id} value={c.id}>{c.name} · {Math.floor(c.seconds / 60)}:{String(Math.round(c.seconds % 60)).padStart(2, '0')}</option>)}
+          </select>
+        )}
         <div className="top-right">
           <span className={`status-dot ${state.capabilities.ai ? 'on' : ''}`} title={state.capabilities.ai ? 'Claude is connected' : 'Set ANTHROPIC_API_KEY on the server to enable AI'}>{state.capabilities.ai ? 'AI on' : 'AI off'}</span>
           <button className={`ghost activity-btn ${running + active.length ? 'busy' : ''}`} onClick={() => setActivityOpen((o) => !o)} title="Imports, analysis and exports">
@@ -712,6 +761,10 @@ export default function App() {
           <button className="ghost icon-only" onClick={() => setStorageOpen(true)} title="Storage: free up disk space"><Icon name="storage" /></button>
           <button className="ghost" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">?</button>
           <button className="ghost" onClick={() => setAutoOpen({})} disabled={!state.media.length} title="Build the whole edit in one click (A)">⚡ Auto edit</button>
+          <button className="ghost" onClick={() => setMemesOpen(true)} disabled={!duration(tl)} title="Drop in a meme, or show one while people keep talking">Memes</button>
+          <button className="ghost" onClick={() => editFile.current?.click()} title="Open an edit file (.edit.json) made with this footage">Open edit</button>
+          <button className="ghost" onClick={() => void saveEditFile()} disabled={!duration(tl)} title="Save this edit as a small file, without the footage: a backup, or to open on another computer">Save edit</button>
+          <input ref={editFile} type="file" accept=".json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void openEditFile(f) }} />
           <button className="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)">↶</button>
           <button className="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)">↷</button>
           {exported && <a className="button ghost" href={exported.url} download={exported.name}>Download</a>}
@@ -751,6 +804,7 @@ export default function App() {
             linkFirst={state.storage?.linkByDefault ?? true}
             onAnalyzeAll={() => void analyzeAll()}
             onRelink={(id) => setRelinkId(id)}
+            onTurn={(id) => void api.turn(id).then(() => { notify('Turned to the right', 'ok'); void refresh() }).catch((e: Error) => notify(e.message, 'error'))}
             onKind={(id, kind) => void api.setStory(id, kind).then((a) => setState((st) => st && { ...st, media: st.media.map((m) => (m.id === id ? a : m)) })).catch((e: Error) => notify(e.message, 'error'))}
             onDeleteMulticam={async (id) => { await api.deleteMulticam(id); await refresh() }}
             onEditMulticam={setMcEditId}
@@ -773,7 +827,7 @@ export default function App() {
           />
           <section className="center">
             {timelineEmpty && state.media.length > 0 ? (
-              <AutoEdit media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
+              <AutoEdit media={ownMedia} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} onRun={(o) => void runAutoEdit(o)} />
             ) : mcView && mcGroup && clipUnder ? (
               <div className="mc-view">
                 <div className="mc-src">
@@ -782,10 +836,10 @@ export default function App() {
                 </div>
                 <div className="mc-prog">
                   <div className="mc-view-head"><span>Program</span><span className="muted">{mcGroup.angles[clipUnder.angle ?? 0]?.label}</span></div>
-                  <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} />
+                  <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} onPickText={pickText} />
                 </div>
               </div>
-            ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} />}
+            ) : <Preview timeline={tl} sources={sources} sfx={state.sfx} playhead={playhead} playing={playing} onTime={setPlayhead} onPlayingChange={setPlaying} drawing={drawing} regions={regions} onRegions={setRegions} onUnplayable={fixUnplayable} onPickText={pickText} />}
             {!timelineEmpty && <div className="transport">
               <button className="icon" onClick={() => setPlayhead(0)} title="Go to start">⏮</button>
               <button className="play" onClick={() => setPlaying((p) => !p)} title="Play/pause (Space)">{playing ? '❚❚' : '▶'}</button>
@@ -854,8 +908,9 @@ export default function App() {
         />
       )}
 
+      {memesOpen && <Memes at={`${Math.floor(playhead / 60)}:${String(Math.floor(playhead % 60)).padStart(2, '0')}`} busy={memeBusy} onInsert={(m, c, t) => void insertMeme(m, c, t)} onClose={() => setMemesOpen(false)} />}
       {autoOpen && (
-        <AutoEdit modal media={state.media} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
+        <AutoEdit modal media={ownMedia} multicams={state.multicams} presets={state.presets} busy={promptBusy} transcriptionOn={state.capabilities.transcription} initialPresetId={autoOpen.presetId} onRun={(o) => void runAutoEdit(o)} onClose={() => setAutoOpen(null)} />
       )}
       {talking && tab === 'edit' && <TalkLive lines={talkLines} playing={playing} onSay={(s) => onSay(s)} onClose={() => setTalking(false)} />}
       {exported && exportOpen && (

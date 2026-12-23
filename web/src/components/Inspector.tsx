@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import type { AudioSettings, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
+import type { AudioSettings, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, TextLook, Timeline, TimelineItem } from '../../../shared/types'
 import { api, type AudioCheck, type SfxInfo } from '../api'
 import { captionCues, findItem, mainAngleOf } from '../timeline'
+import { speedOf } from '../../../shared/frame'
+import { TEXT_LOOKS } from '../../../shared/textlook'
 import { SYNC_METHODS } from './MediaBin'
 
 interface Props {
@@ -226,6 +228,17 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
       {item.type === 'clip' && (
         <>
           <Slider label="Zoom" value={item.zoom} min={1} max={2} step={0.01} onChange={(v) => edit((it) => { if (it.type === 'clip') it.zoom = v })} />
+          <label className="field"><span>Speed</span>
+            <select value={String(item.speed ?? 1)} onChange={(e) => edit((it) => {
+              if (it.type !== 'clip') return
+              // the same stretch of the file, played slower or faster
+              const v = Number(e.target.value), src = it.duration * speedOf(it)
+              it.duration = Math.round((src / v) * 1000) / 1000
+              if (v === 1) delete it.speed; else it.speed = v
+            })}>
+              {[...new Set([0.25, 0.4, 0.5, 0.6, 0.75, 1, 1.5, 2, 3, item.speed ?? 1])].sort((a, b) => a - b).map((v) => <option key={v} value={v}>{v === 1 ? 'Normal' : v < 1 ? `Slow motion ${v}x` : `Fast ${v}x`}</option>)}
+            </select>
+          </label>
           <Slider label="Volume" value={item.volume} min={0} max={4} step={0.05} onChange={(v) => edit((it) => { if (it.type === 'clip') it.volume = v })} />
           {(() => { const a = media.find((m) => m.id === item.assetId); return a && a.width / a.height < 0.9 ? (
             <label className="field"><span>Upright video</span>
@@ -266,8 +279,16 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
       {item.type === 'text' && (
         <>
           <label className="field"><span>Text {item.counter && <em>use {'{n}'} for the number</em>}</span>
-            <input value={item.text} onChange={(e) => edit((it) => { if (it.type === 'text') it.text = e.target.value })} />
+            <textarea id="text-words" rows={Math.min(5, Math.max(2, item.text.split('\n').length))} value={item.text} onChange={(e) => edit((it) => { if (it.type === 'text') it.text = e.target.value })} />
           </label>
+          {!item.counter && (
+            <label className="field"><span>Look</span>
+              <select value={item.look ?? ''} onChange={(e) => edit((it) => { if (it.type === 'text') { if (e.target.value) it.look = e.target.value as TextLook; else delete it.look } })}>
+                <option value="">Plain</option>{TEXT_LOOKS.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+            </label>
+          )}
+          {item.look && !item.counter && <p className="hint">{TEXT_LOOKS.find((l) => l.id === item.look)?.lines}</p>}
           <label className="field"><span>Position</span>
             <div className="pos-grid">
               {POS.map((p) => <button key={p} className={item.position === p ? 'on' : ''} title={p} onClick={() => edit((it) => { if (it.type === 'text') it.position = p })} />)}

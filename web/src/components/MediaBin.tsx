@@ -19,6 +19,7 @@ interface Props {
   linkFirst: boolean
   onAnalyzeAll: () => void
   onRelink: (id: string) => void
+  onTurn: (id: string) => void
   /** Say what a clip is (null = work it out again). */
   onKind: (id: string, kind: ClipKind | null) => void
   onDeleteMulticam: (id: string) => void
@@ -69,7 +70,7 @@ export function MediaBin(p: Props) {
             </button>
           )}
           <label className={'upload' + (p.linkFirst ? ' secondary' : '')}>
-            <input type="file" accept="video/*,audio/*,.mov,.mkv,.mts,.m2ts,.avi,.wmv,.wav,.mp3,.m4a,.flac" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
+            <input type="file" accept="video/*,audio/*,image/jpeg,image/png,image/webp,.mov,.mkv,.mts,.m2ts,.avi,.wmv,.wav,.mp3,.m4a,.flac" multiple hidden onChange={(e) => { p.onUpload([...(e.target.files ?? [])]); e.target.value = '' }} />
             <strong>{p.linkFirst ? 'Or copy into the project' : 'Import footage or audio'}</strong>
             <span>Drop files here or click. Copies use space on the project drive.</span>
           </label>
@@ -130,7 +131,7 @@ export function MediaBin(p: Props) {
               <div className="asset-meta">
                 <strong title={m.name}>{m.name}</strong>
                 <span>
-                  {m.hasVideo === false ? '♫ Audio' : `${m.width}×${m.height}`}
+                  {m.photo ? 'Photo' : m.hasVideo === false ? '♫ Audio' : `${m.width}×${m.height}`}
                   {p.progress[m.id] ? ` · ${p.progress[m.id]}` : !m.analysis ? ' · in line to be studied' : m.analysis ? ` · ${m.analysis.silences.length} pauses` : ''}
                   {m.transcript ? ' · transcript' : ''}
                 </span>
@@ -147,6 +148,7 @@ export function MediaBin(p: Props) {
                 <div className="row">
                   <button className="small" onClick={() => p.onAppend({ assetId: m.id })} title={m.hasVideo === false ? 'Put it on an audio track (music bed, lowered under speech)' : 'Add to the end of the timeline'}>{m.hasVideo === false ? 'Add as music' : 'Add'}</button>
                   {p.transcriptionOn && !m.transcript && m.hasAudio && <button className="small ghost" onClick={() => p.onTranscribe(m.id)}>Transcribe</button>}
+                  {m.hasVideo !== false && !m.photo && <button className="small ghost" onClick={() => p.onTurn(m.id)} title="Filmed sideways? Turn it a quarter to the right. Your file on disk stays as it is.">Turn</button>}
                   {(m.shrunk || m.srcPath) && <button className="small ghost" onClick={() => p.onRelink(m.id)} title="Point this clip at the full-quality file on your drive">Relink</button>}
                   <button className="small ghost" onClick={() => p.onDelete(m.id)} title={m.srcPath ? 'Remove from the project (your file is not deleted)' : 'Remove and delete the copy'}>✕</button>
                 </div>
@@ -160,11 +162,11 @@ export function MediaBin(p: Props) {
         p.stylePanel
       ) : (
         <div className="sfx-list">
-          <p className="hint">Drag a sound onto an audio track, or ask for it in the prompt.</p>
+          <p className="hint">Drag a sound onto an audio track, or ask for it in the prompt. Point at a name to see when it works.</p>
           {p.sfx.map((s) => (
             <div key={s.id} className="sfx" draggable onDragStart={drag({ sfx: s.id })}>
               <button className="icon" onClick={() => void new Audio(s.url).play()}>▶</button>
-              <span>{s.label}</span>
+              <span title={s.about}>{s.label}</span>
               <span className="muted">{s.duration.toFixed(1)}s</span>
             </div>
           ))}

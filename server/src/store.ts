@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type {
   Job, Learnings, MediaAsset, MulticamGroup, Preset, ScheduledPost, SocialAccount, StorageSettings, Timeline,
 } from "../../shared/types.ts";
+import type { StoryOptions } from "./story.ts";
 
 export const DATA_DIR = path.resolve(process.env.STYLECUT_DATA ?? path.join(process.cwd(), "data"));
 export const DIRS = {
@@ -21,11 +22,18 @@ export const DIRS = {
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
+export interface Cut { id: string; name: string; timeline: Timeline }
+
 export interface DB {
   media: MediaAsset[];
   presets: Preset[];
   multicams: MulticamGroup[];
   timeline: Timeline | null;
+  /** Several finished edits of the same footage (a long one, one per activity…). `cutId` is the one in `timeline`. */
+  cuts: Cut[];
+  cutId: string | null;
+  /** What the last story edit was asked for, so "make it 3 episodes instead" can build on it. */
+  lastStory?: { mode: string; options: StoryOptions };
   accounts: SocialAccount[];
   posts: ScheduledPost[];
   learnings: Learnings;
@@ -33,7 +41,7 @@ export interface DB {
 }
 
 const DB_FILE = path.join(DATA_DIR, "db.json");
-const empty: DB = { media: [], presets: [], multicams: [], timeline: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 }, storage: { clearCacheAfterExport: true, linkByDefault: true } };
+const empty: DB = { media: [], presets: [], multicams: [], timeline: null, cuts: [], cutId: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 }, storage: { clearCacheAfterExport: true, linkByDefault: true } };
 
 /** The project file, or its last good copy if the PC lost power while it was being written. */
 function load(): DB {

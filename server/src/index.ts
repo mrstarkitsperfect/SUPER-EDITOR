@@ -4,27 +4,33 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, ColorGrade, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline } from "../../shared/types.ts";
+import type { Aspect, ColorGrade, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline, Recognized, VideoGuess } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
-import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveAudio, resolveSource } from "./engine.ts";
-import { analyze, channelLevels, ffmpegPath, resolveFfmpeg, frameJpeg, needsPreview, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
+import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
+import { handEdit } from "./handedits.ts";
+import { HDR_LOOK, analyze, channelLevels, ffmpegPath, resolveFfmpeg, frameJpeg, needsPreview, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
 import { angleClips, flatClips, isNeutral } from "./angles.ts";
 import { addToMulticam, colorMatch, createMulticam, editClips, pickBestAudio, resyncMulticam, type ClipEdit } from "./multicam.ts";
 import { confirmBoundsWithAI, proposeBounds, type PodcastBounds } from "./podcast.ts";
 import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
 import { ensureSfx } from "./sfx.ts";
-import { formatIn, playbook } from "./formats.ts";
-import { makeStory } from "./story.ts";
+import { formatIn, type Playbook, playbook } from "./formats.ts";
+import { type StoryOptions, type StoryResult, makeStory } from "./story.ts";
+import { memeList } from "./memes.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
 import { DATA_DIR, db, DIRS, assetPath, getJob, id, listJobs, save, startJob, urlFor } from "./store.ts";
 import { learnStyle } from "./style.ts";
 import { DEFAULT_DNA } from "./editor.ts";
 import { seedBuiltins } from "./builtins.ts";
-import { learnFromApproved, learnFromReference, learnings } from "./learn.ts";
+import { footageAspect, pictureAt } from "../../shared/frame.ts";
+import { isClear, recognize } from "./recognize.ts";
+import { learnFromApproved, learnFromReference, learnings, rules, spellWords } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
-import { MEDIA_EXT, clearCache, deleteExport, listDir, makePreview, mediaUnder, moveOriginals, relink, shrinkAsset, storageReport } from "./storage.ts";
+import { PHOTO_EXT, photoClip } from "./photo.ts";
+import { type EditFile, openEdit, saveEdit } from "./editfile.ts";
+import { MEDIA_EXT, clearCache, deleteExport, listDir, makePreview, mediaUnder, moveOriginals, relink, shrinkAsset, storageReport, turnVideo } from "./storage.ts";
 
 const app = express();
 app.use(cors());
@@ -82,6 +88,7 @@ app.get("/api/state", (_req, res) => {
   res.json({
     media: db.media, presets: db.presets, multicams: db.multicams, timeline: db.timeline,
     accounts: db.accounts, posts: db.posts, sfx: sfxLib, learnings: learnings(), storage: db.storage,
+    cuts: db.cuts.map((c) => ({ id: c.id, name: c.name, seconds: timelineDuration(c.id === db.cutId && db.timeline ? db.timeline : c.timeline) })), cutId: db.cutId,
     capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
   });
 });
@@ -93,6 +100,19 @@ app.get("/api/jobs/:id", (req, res) => {
 
 // ---------- media ----------
 async function ingest(file: string, name: string, linked = false): Promise<MediaAsset> {
+  if (PHOTO_EXT.test(name)) {
+    // a photo or flyer becomes a short still clip in the project; the picture itself stays where it is
+    const clip = path.join(DIRS.media, `${id("m")}.mp4`);
+    const { taken } = await photoClip(file, clip);
+    const a = await register(clip, name);
+    if (taken) Object.assign(a, { recordedAt: taken, recordedFrom: "camera" }); else { a.recordedAt = fs.statSync(file).mtimeMs / 1000; a.recordedFrom = "file"; }
+    if (linked) a.folder = path.basename(path.dirname(file)); else fs.rmSync(file, { force: true });
+    return { ...a, photo: linked ? file : name };
+  }
+  return register(file, name, linked);
+}
+
+async function register(file: string, name: string, linked = false): Promise<MediaAsset> {
   const info = await probe(file, name);
   const aid = linked ? id("m") : path.basename(file, path.extname(file));
   const thumbFile = path.join(DIRS.thumbs, `${aid}.jpg`);
@@ -129,7 +149,7 @@ function transcribeJob(asset: MediaAsset) {
   if (j?.status === "running") return j;
   const job = startJob("transcribe", async (u) => {
     if (!db.media.includes(asset)) return { id: asset.id };
-    try { asset.transcript = await transcribe(assetPath(asset), u); save(); } finally { transcribeJobs.delete(asset.id); }
+    try { asset.transcript = await transcribe(assetPath(asset), u); spellWords(asset.transcript.words); save(); } finally { transcribeJobs.delete(asset.id); }
     return { id: asset.id };
   }, asset.name, "speech");
   transcribeJobs.set(asset.id, job.id);
@@ -183,15 +203,15 @@ app.post("/api/media/link", localOnly, wrap((req, res) => {
   for (const p of paths) {
     if (!fs.existsSync(p)) throw new Error(`${p} doesn't exist`);
     if (fs.statSync(p).isDirectory()) files.push(...mediaUnder(p));
-    else if (MEDIA_EXT.test(p)) files.push(p);
-    else throw new Error(`${path.basename(p)} isn't a video or audio file`);
+    else if (MEDIA_EXT.test(p) || PHOTO_EXT.test(p)) files.push(p);
+    else throw new Error(`${path.basename(p)} isn't a video, a photo or an audio file`);
   }
   if (!files.length) throw new Error("There are no videos or audio files in that folder");
   const job = startJob("import", async (u) => {
     const added: string[] = [], failed: { name: string; why: string }[] = [];
     let next = 0, done = 0;
     const one = async (file: string) => {
-      if (db.media.some((m) => m.srcPath === file)) return;
+      if (db.media.some((m) => m.srcPath === file || m.photo === file)) return;
       try {
         const asset = await ingest(file, path.basename(file), true);
         if (!(asset.duration > 0)) throw new Error("it has no length, so it is probably incomplete");
@@ -269,6 +289,15 @@ app.post("/api/media/:id/preview", wrap((req, res) => {
   if (a.preview && !fs.existsSync(path.join(DIRS.previews, `${a.id}.mp4`))) delete a.preview;
   if (a.preview && !req.body?.force) { res.json({ jobId: "", asset: a }); return; }
   res.json({ jobId: previewJob(a).id, asset: a });
+}));
+
+/** Filmed sideways: turn it clockwise. */
+app.post("/api/media/:id/turn", wrap(async (req, res) => {
+  const a = db.media.find((m) => m.id === req.params.id);
+  if (!a) throw new Error("No such media");
+  await turnVideo(a, Number(req.body?.degrees) || 90);
+  save();
+  res.json(a);
 }));
 
 app.post("/api/media/:id/analyze", wrap((req, res) => {
@@ -377,7 +406,7 @@ app.post("/api/references", upload.single("file"), wrap((req, res) => {
       update(0.86, "Transcribing what's said");
       transcript = await transcribe(file).catch((e: Error) => { console.warn("reference transcript:", e.message); return undefined; });
     }
-    const learned = await learnStyle(file, analysis, info.width, info.height, meta, update, { transcript, memory: learnings().memory });
+    const learned = await learnStyle(file, analysis, info.width, info.height, meta, update, { transcript, memory: rules() });
     const pid = id("preset");
     const thumbFile = path.join(DIRS.thumbs, `${pid}.jpg`);
     await thumbnail(file, thumbFile, Math.min(2, info.duration / 3));
@@ -544,6 +573,44 @@ app.put("/api/timeline", wrap((req, res) => {
   save();
   res.json({ ok: true });
 }));
+/** The edit as a small file, to open in another copy of the project. */
+app.post("/api/edit/save", wrap((req, res) => {
+  const tl = (req.body?.timeline as Timeline) ?? db.timeline!;
+  res.json(saveEdit(tl, db.cuts.map((c) => (c.id === db.cutId ? { ...c, timeline: tl } : c))));
+}));
+/** Keeps a set of finished edits side by side, with one of them on the timeline. */
+function setCuts(cuts: { name: string; timeline: Timeline }[] | undefined, open: Timeline) {
+  db.cuts = (cuts ?? []).map((c) => ({ id: id("cut"), name: c.name, timeline: c.timeline }));
+  const now = JSON.stringify(open);
+  db.timeline = JSON.parse(now) as Timeline;
+  db.cutId = db.cuts.find((c) => JSON.stringify(c.timeline) === now)?.id ?? db.cuts[0]?.id ?? null;
+  save();
+}
+/** Switches to another of the finished edits; the one on the timeline is kept as it is now. */
+app.post("/api/cuts/open", wrap((req, res) => {
+  const { cutId, timeline } = req.body as { cutId: string; timeline?: Timeline };
+  const next = db.cuts.find((c) => c.id === cutId), now = db.cuts.find((c) => c.id === db.cutId);
+  if (!next) throw new Error("That video isn't here any more");
+  if (now) now.timeline = structuredClone(timeline ?? db.timeline!);
+  db.timeline = structuredClone(next.timeline);
+  db.cutId = next.id;
+  save();
+  res.json({ timeline: db.timeline });
+}));
+app.get("/api/memes", (_req, res) => { res.json(memeList()); });
+app.post("/api/memes/insert", wrap(async (req, res) => {
+  const { meme, timeline, at, cutaway, text } = req.body as { meme: string; timeline: Timeline; at: number; cutaway?: boolean; text?: string };
+  const tl = structuredClone(timeline), wrong = await handEdit(tl, { op: "insert_meme", source: meme, start: at, cutaway, text }, ctx());
+  if (wrong) throw new Error(wrong);
+  db.timeline = tl;
+  save();
+  res.json({ timeline: tl });
+}));
+app.post("/api/edit/open", wrap(async (req, res) => {
+  const r = await openEdit(req.body as EditFile);
+  setCuts(r.cuts, r.timeline);
+  res.json(r);
+}));
 app.post("/api/timeline/append", wrap((req, res) => {
   const tl = (req.body.timeline as Timeline) ?? db.timeline!;
   appendSource(tl, req.body as { assetId?: string; multicamId?: string }, ctx());
@@ -611,11 +678,19 @@ app.post("/api/prompt", wrap((req, res) => {
   if (book && whole && !selected.length && db.media.length) {
     const job = startJob("prompt", async (u) => {
       await settled(db.media, u);
-      const r = await makeStory(db.media, book, { brief: body.prompt, seconds: lengthIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : undefined }, ctx(), u);
-      db.timeline = r.timeline;
-      save();
-      return r;
+      const o: StoryOptions = { brief: body.prompt, seconds: lengthIn(body.prompt), ...wordsIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : /\b(widescreen|horizontal|landscape|16:9)\b/i.test(body.prompt) ? "16:9" : undefined, memory: rules() };
+      return keepStory(await makeStory(db.media.filter((m) => !m.builtIn), book, o, ctx(), u), book.id, o);
     }, `${book.name} · ${body.prompt.slice(0, 40)}`);
+    res.json({ jobId: job.id });
+    return;
+  }
+  const again = !selected.length ? recount(body.prompt) : null, style = again && playbook(db.lastStory!.mode);
+  if (again && style) {
+    const job = startJob("prompt", async (u) => {
+      const mine = db.media.filter((m) => !m.builtIn);
+      await settled(mine, u);
+      return keepStory(await makeStory(mine, style, { ...again, memory: rules() }, ctx(), u), style.id, again);
+    }, `${style.name} · ${body.prompt.slice(0, 40)}`);
     res.json({ jobId: job.id });
     return;
   }
@@ -627,7 +702,7 @@ app.post("/api/prompt", wrap((req, res) => {
     }
     u(0.1, aiEnabled() ? "Claude is planning the edit" : "Applying rules");
     const result = await runPrompt(
-      { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame, memory: learnings().memory },
+      { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame, memory: rules() },
       ctx(),
     );
     db.timeline = result.timeline;
@@ -638,21 +713,70 @@ app.post("/api/prompt", wrap((req, res) => {
   res.json({ jobId: job.id });
 }));
 
+/** Files still being studied, and files whose words are still being written down. */
+function unfinished(assets: MediaAsset[]) {
+  const busy = new Set(listJobs().filter((j) => j.status === "running" && (j.kind === "analyze" || j.kind === "transcribe")).map((j) => j.label));
+  return { study: assets.filter((a) => !a.analysis && busy.has(a.name)).length, hear: assets.filter((a) => a.analysis && !a.transcript && transcribeJobs.has(a.id)).length };
+}
 /** Waits until everything a story edit needs is in: studying and transcripts still running for these files. */
 async function settled(assets: MediaAsset[], u: (p: number, m: string) => void) {
   for (;;) {
-    const busy = new Set(listJobs().filter((j) => j.status === "running" && (j.kind === "analyze" || j.kind === "transcribe")).map((j) => j.label));
-    const study = assets.filter((a) => !a.analysis && busy.has(a.name)).length;
-    const hear = assets.filter((a) => a.analysis && !a.transcript && transcribeJobs.has(a.id)).length;
+    const { study, hear } = unfinished(assets);
     if (!study && !hear) return;
     u(0.02, study ? `Waiting for ${study} of ${assets.length} clips to be studied` : `Writing down what's said: ${hear} clip${hear === 1 ? "" : "s"} to go`);
     await new Promise((r) => setTimeout(r, 1500));
   }
 }
 /** "10 minute", "45 sec": the length asked for in a sentence. */
+const COUNT: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", fifteen: "15", twenty: "20", thirty: "30", sixty: "60", ninety: "90" };
 function lengthIn(text?: string): number | null {
-  const m = /(\d+(?:\.\d+)?)\s*-?\s*(min|sec|hour)/i.exec(text ?? "");
+  const m = /(\d+(?:\.\d+)?)\s*-?\s*(min|sec|hour)/i.exec((text ?? "").replace(/\b[a-z]+\b/gi, (w) => COUNT[w.toLowerCase()] ?? w));
   return m ? Number(m[1]) * ({ min: 60, sec: 1, hour: 3600 } as Record<string, number>)[m[2].toLowerCase()] : null;
+}
+
+/** "3 minutes or less", "3 or 4 episodes", "one video for each activity", "do both": how many videos, and whether the length is a ceiling. */
+function wordsIn(said = ""): Pick<StoryOptions, "atMost" | "split" | "episodes"> {
+  // "8 episodes is too many, make it 4": the number they don't want isn't the number they want
+  const text = said.replace(/\b[a-z]+\b/gi, (w) => COUNT[w.toLowerCase()] ?? w).replace(/\b\d+ (?:episodes?|videos?|parts|clips|reels|shorts)?\s*(?:is|are|feels?|seems?)\s+(?:way |far |just )*(?:too (?:many|much)|a lot)\b/gi, "too many");
+  const ITEM = "(?:episodes?|eps|videos?|parts|reels|shorts|posts)";
+  const n = new RegExp(`(?<!\\b(?:made|filmed|shot|have|took|recorded|got) )\\b(\\d+)(?:\\s*(?:-|to|or)\\s*(\\d+))?\\s+(?:(?!min|sec|hour)\\w+ )?${ITEM}\\b(?!\\s+(?:per|for (?:each|every))\\b)`, "i").exec(text);
+  const count = n ? [Number(n[1]), Number(n[2] ?? n[1])].sort((a, b) => a - b) as [number, number] : undefined;
+  const each = /\b(?:video|clip|episode|reel|short|edit|1)s?\s+(?:per|for (?:each|every)(?: single)?|by)\s+(?:activity|event|day|part|thing|round|game)\b|\b(?:each|every)(?: single)? (?:activity|event|thing|game)\b[^.]{0,30}\b(?:own|separate|its) (?:own )?(?:video|episode|reel)\b/i.test(text);
+  const few = /\b(?:split|separate|break|divide)\w*\b[^.]{0,40}\b(?:activit(?:y|ies)|episodes?|parts|videos|events)\b|\b(?:episodes|a series|mini[- ]?series|multiple videos|several videos|(?:a few|a couple of|some) (?:\w+ )?(?:videos|reels|shorts))\b/i.test(text);
+  const one = /\b(?:just|only|as|into|make it|make) (?:1|a single) (?:\w+ )?(?:video|edit|reel)\b(?!\s+(?:per|for (?:each|every))\b)/i.test(text) || count?.[1] === 1;
+  const both = (each || few || !!count) && (/\bboth\b/i.test(text) || /\b(?:and|plus|also)\b[^.]{0,30}\b(?:1|a|full|whole|main|single) (?:\w+ ){0,3}(?:video|version|edit)\b[^.]{0,40}\b(?:everything|all|whole)\b/i.test(text));
+  const split: StoryOptions["split"] = both ? "both" : one ? "one" : count ? "series" : each ? "activities" : few ? "series" : undefined;
+  return {
+    ...(/\bor (?:less|under|shorter)\b|\b(?:under|at most|no (?:more|longer) than|max(?:imum)?|less than|within|up to)\b/i.test(text) ? { atMost: true } : {}),
+    ...(split ? { split } : {}), ...(count && count[1] > 1 ? { episodes: [Math.max(1, Math.min(count[0], 30)), Math.min(count[1], 30)] as [number, number] } : {}),
+  };
+}
+/**
+ * "8 is too many, make it 3 or 4", "one for every activity instead": the finished series again, with another number.
+ * What was asked for the first time still counts, and so does anything else in the new sentence.
+ */
+function recount(prompt: string): StoryOptions | null {
+  const last = db.lastStory;
+  if (!last || !/\b(?:episodes?|eps|series|videos?|parts|reels|activity)\b/i.test(prompt) || !/\b(?:make|do|want|cut|give|need|instead|combine|merge|fewer|less|more|too (?:many|much)|split|turn|put|just|only)\b/i.test(prompt)) return null;
+  const w = wordsIn(prompt), now = Math.max(1, db.cuts.length);
+  const open = !w.split || (w.split === "series" && !w.episodes);
+  const drop = /\b(?:don'?t|do not) (?:need|want)\b[^.]{0,40}\b(?:episode|video)\b|\b(?:drop|lose|skip) (?:the )?[\w ]{0,20}\b(?:episode|video)\b/i.test(prompt);
+  const fold = /\b(?:put|move|work|fold|add|merge)\b[^.]{0,50}\b(?:in|into|to|with|of) (?:the )?(?:last|first|second|third|fourth|next|other|previous) (?:episode|video|part|1)\b/i.test(prompt);
+  // "make it 3", "she wants like 3 or 4": the number without the word
+  const bare = /\b(?:make it|make|do|wants?|like|to|just|only|need|maybe) (\d+)(?:\s*(?:-|to|or)\s*(\d+))?\b(?!\s*(?:min|sec|hour|%|x\b|times|episode|video))/i.exec(prompt.replace(/\b[a-z]+\b/gi, (x) => COUNT[x.toLowerCase()] ?? x));
+  if (open && bare && Number(bare[1]) <= 30) { const a = Number(bare[1]), b = Number(bare[2] ?? a); w.split = b > 1 ? "series" : "one"; if (b > 1) w.episodes = [Math.min(a, b), Math.max(a, b)]; }
+  else if (open && now > 1 && (drop || fold)) { const n = now - (drop ? 1 : 0); w.split = "series"; w.episodes = [n, n]; }
+  else if (open && now > 1 && /\b(?:fewer|less|combine|merge|too (?:many|much))\b/i.test(prompt)) { w.split = "series"; w.episodes = [Math.max(1, Math.min(3, now - 2)), Math.max(2, Math.min(4, now - 1))]; }
+  else if (open && now > 1 && /\bmore (?:episodes?|eps|videos?|parts|reels)\b/i.test(prompt)) { w.split = "series"; w.episodes = [now + 1, now + 3]; }
+  if (!w.split) return null;
+  const { episodes: _, ...before } = last.options;
+  return { ...before, ...w, ...(lengthIn(prompt) ? { seconds: lengthIn(prompt) } : {}), brief: `${before.brief ? before.brief + "\n" : ""}Asked for after seeing the first cut (this wins): ${prompt}` };
+}
+/** A finished story goes on the timeline; a series is kept side by side. */
+function keepStory(r: StoryResult, mode: string, options: StoryOptions): StoryResult {
+  db.lastStory = { mode, options: { ...options, memory: undefined } };
+  setCuts(r.cuts, r.timeline);
+  return { ...r, cuts: undefined };
 }
 
 /** No style picked: cut the way the user has been cutting (learned from approved edits), else like a careful human editor. */
@@ -669,31 +793,55 @@ function defaultParams(): PlanParams {
   };
 }
 
+/** What the footage is, kept until the footage changes. */
+let known: { key: string; guess: Promise<VideoGuess[]> } | null = null;
+function guessKind(assets: MediaAsset[], look = true): Promise<VideoGuess[]> {
+  const mine = assets.filter((m) => !m.builtIn);
+  // clips are still coming in: only what can be measured, Claude looks once when they are all here
+  if (!look) return recognize(mine, db.multicams, [], false);
+  const key = [...mine.map((m) => `${m.id}${m.transcript ? "t" : ""}${m.analysis ? "a" : ""}`).sort(), ...db.multicams.map((g) => g.id)].join();
+  if (known?.key !== key) known = { key, guess: recognize(mine, db.multicams, rules()) };
+  return known.guess;
+}
+app.get("/api/recognize", wrap(async (_req, res) => {
+  const mine = db.media.filter((m) => !m.builtIn), { study, hear } = unfinished(mine), options = await guessKind(mine, !study && !hear);
+  res.json({ options, pending: study + hear, clear: isClear(options), aspect: footageAspect(mine), clips: mine.filter((m) => m.hasVideo !== false).length } satisfies Recognized);
+}));
+
 /**
  * One-click edit: lays all chosen footage on V1 (multicam groups instead of their angles),
  * then applies a saved style or a clean default, optional captions, format and length cap.
  */
 app.post("/api/autoedit", wrap((req, res) => {
-  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | "podcast" | "standard" | "reality" | "documentary" | "vlog"; tightenSilence?: boolean; title?: string; cast?: string };
+  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | VideoGuess["mode"]; tightenSilence?: boolean; title?: string; cast?: string; split?: StoryOptions["split"]; episodes?: [number, number] };
   const preset = body.presetId ? db.presets.find((p) => p.id === body.presetId) : undefined;
   if (body.presetId && !preset) throw new Error("That style no longer exists");
-  const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.map((m) => m.id));
+  const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.filter((m) => !m.builtIn).map((m) => m.id)); // songs and memes the editor fetched are not footage
   if (!wanted.size) throw new Error("Import some footage first");
   // "reality style" typed anywhere, or picked: the story editor builds it from all the footage
   const book = playbook(body.mode) ?? (body.mode === undefined || body.mode === "auto" ? formatIn(body.prompt) : undefined);
+  const assets = db.media.filter((m) => wanted.has(m.id));
+  const story = async (style: Playbook, u: (p: number, m: string) => void, why?: string) => {
+    await settled(assets, u);
+    const o: StoryOptions = { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) && !wordsIn(body.prompt).atMost ? null : lengthIn(body.prompt)), ...wordsIn(body.prompt), ...(body.split ? { split: body.split, episodes: body.split === "series" ? wordsIn(body.prompt).episodes : undefined } : {}), aspect: body.aspect, captions: body.captions, memory: rules() };
+    const r = await makeStory(assets, style, o, ctx(), u);
+    if (why) r.explanation.unshift(why);
+    return keepStory(r, style.id, o);
+  };
   if (book) {
-    const assets = db.media.filter((m) => wanted.has(m.id));
-    const job = startJob("autoedit", async (u) => {
-      await settled(assets, u);
-      const r = await makeStory(assets, book, { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) ? null : lengthIn(body.prompt)), aspect: body.aspect, captions: body.captions }, ctx(), u);
-      db.timeline = r.timeline;
-      save();
-      return r;
-    }, `Auto edit · ${book.name}`);
+    const job = startJob("autoedit", (u) => story(book, u), `Auto edit · ${book.name}`);
     res.json({ jobId: job.id });
     return;
   }
   const job = startJob("autoedit", async (u) => {
+    // nothing picked: look at the footage and make what it was filmed for
+    if ((body.mode ?? "auto") === "auto" && !preset && !body.maxDuration) {
+      await settled(assets, u);
+      u(0.04, "Working out what kind of video this is");
+      const [best] = await guessKind(assets), style = playbook(best?.mode);
+      if (best && style && best.sure >= 0.5) return story(style, u, `This looks like a ${style.name.toLowerCase()}, so it was cut as one. ${best.why}`);
+      if (best) body.mode = best.sure >= 0.5 ? best.mode : body.mode;
+    }
     u(0.1, "Laying out your footage");
     const tl = emptyTimeline();
     const inGroup = new Set<string>();
@@ -702,14 +850,17 @@ app.post("/api/autoedit", wrap((req, res) => {
     }
     for (const m of [...db.media].sort((a, b) => a.createdAt - b.createdAt)) {
       // loose audio files (music, voice-overs) go on audio tracks by hand, not on the picture track
-      if (wanted.has(m.id) && !inGroup.has(m.id) && m.hasVideo !== false) appendSource(tl, { assetId: m.id }, ctx());
+      if (wanted.has(m.id) && !inGroup.has(m.id) && m.hasVideo !== false && !m.photo) appendSource(tl, { assetId: m.id }, ctx());
     }
     if (!tl.tracks.find((t) => t.id === "V1")?.items.length) throw new Error("No video to edit yet. Import footage (audio files go on an audio track).");
     u(0.4, preset ? `Applying "${preset.name}"` : "Tightening the cut");
     const params: PlanParams = preset
       ? profileToParams(preset.profile)
       : defaultParams();
+    // no shape picked: a style brings its own, otherwise the way it was filmed decides
+    const filmed = footageAspect(db.media.filter((m) => wanted.has(m.id))) ?? "16:9";
     if (body.aspect) params.aspect = body.aspect;
+    else if (!preset) params.aspect = filmed;
     if (body.captions === true && params.captions.style === "none") params.captions = { style: "bold-pop", position: params.aspect === "9:16" ? "center" : "bottom" };
     if (body.captions === false) params.captions = { ...params.captions, style: "none" };
     if (body.maxDuration) params.maxDuration = body.maxDuration;
@@ -722,7 +873,7 @@ app.post("/api/autoedit", wrap((req, res) => {
         params.punchIns = { ...params.punchIns, enabled: false };
         params.silenceTrim = { enabled: false, minSilence: 4, padding: 0.6 };
         params.color = { brightness: 0, contrast: 1.04, saturation: 1.02, warmth: 0.05 };
-        if (!body.aspect) params.aspect = "16:9";
+        if (!body.aspect) params.aspect = filmed;
       }
       if (body.tightenSilence !== undefined) params.silenceTrim = { enabled: body.tightenSilence, minSilence: 4, padding: 0.6 };
     }
@@ -751,11 +902,10 @@ app.post("/api/autoedit", wrap((req, res) => {
     const extras = [body.prompt?.trim() ?? "", ...recipe].filter(Boolean).join(". Also: ");
     if (extras) {
       u(0.6, aiEnabled() ? "Claude is adding text, sounds and effects" : "Adding text, sounds and effects");
-      const extra = await runPrompt({ prompt: extras, timeline: tl, presets: [], selectedItemIds: [], playhead: 0, history: body.history ?? [], memory: learnings().memory }, ctx());
+      const extra = await runPrompt({ prompt: extras, timeline: tl, presets: [], selectedItemIds: [], playhead: 0, history: body.history ?? [], memory: rules() }, ctx());
       result = { timeline: extra.timeline, explanation: [...explanation, ...extra.explanation], usedAI: extra.usedAI };
     }
-    db.timeline = result.timeline;
-    save();
+    setCuts(undefined, result.timeline);
     return result;
   });
   job.label = preset ? `Auto edit · ${preset.name}` : body.mode === "podcast" ? "Auto edit · Podcast" : "Auto edit";
@@ -769,7 +919,7 @@ async function frameAt(tl: Timeline, selectedIds: string[], playhead: number) {
   const v1 = tl.tracks.find((t) => t.id === "V1");
   const clip = v1?.items.find((i) => i.type === "clip" && time >= i.start && time < i.start + i.duration);
   if (!clip || clip.type !== "clip") return undefined;
-  const r = resolveSource(clip, clip.srcIn + (time - clip.start), ctx());
+  const r = resolveSource(clip, pictureAt(clip, time), ctx());
   if (!r || r.time < 0) return undefined;
   // frame exactly as the output shows it (aspect crop + zoom), so boxes Claude returns line up with the preview
   const [W, H] = frameSize(tl.aspect, 720);
@@ -801,9 +951,10 @@ app.post("/api/learn/approve", wrap(async (req, res) => {
   res.json(L);
 }));
 app.put("/api/learn/memory", wrap((req, res) => {
-  const memory = (req.body as { memory?: string[] }).memory;
-  if (!Array.isArray(memory)) throw new Error("memory must be a list");
-  learnings().memory = memory.map(String).filter((m) => m.trim()).slice(0, 30);
+  const { memory, told } = req.body as { memory?: string[]; told?: string[] };
+  if (!Array.isArray(memory) && !Array.isArray(told)) throw new Error("memory must be a list");
+  if (memory) learnings().memory = memory.map(String).filter((m) => m.trim()).slice(0, 30);
+  if (told) learnings().told = told.map(String).filter((m) => m.trim()).slice(0, 40);
   save();
   res.json(learnings());
 }));
@@ -911,6 +1062,12 @@ void (async () => {
         while (j.status === "running") await new Promise((r) => setTimeout(r, 1000));
       }
     } catch (e) { console.warn("preview check", a.name, (e as Error).message); }
+  }
+  // previews made with an older HDR conversion show other colours than the export
+  for (const a of db.media.filter((m) => m.hdr && m.preview && m.hdrLook !== HDR_LOOK)) {
+    if (!fs.existsSync(assetPath(a))) continue;
+    const j = previewJob(a);
+    while (j.status === "running") await new Promise((r) => setTimeout(r, 1000));
   }
 })();
 const PORT = Number(process.env.PORT ?? 8787);

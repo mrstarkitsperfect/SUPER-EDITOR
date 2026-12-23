@@ -1,8 +1,8 @@
 import type {
-  ClipKind, ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, StorageReport, StorageSettings, FsEntry, SyncMethod, Timeline,
+  ClipKind, ClipSuggestion, EditResult, Job, Learnings, MediaAsset, MulticamGroup, Preset, Region, ScheduledPost, SocialAccount, StorageReport, StorageSettings, FsEntry, SyncMethod, Recognized, Timeline, VideoGuess,
 } from '../../shared/types'
 
-export interface SfxInfo { id: string; label: string; duration: number; url: string }
+export interface SfxInfo { id: string; label: string; duration: number; url: string; about?: string }
 
 export interface AppState {
   media: MediaAsset[]
@@ -13,6 +13,9 @@ export interface AppState {
   posts: ScheduledPost[]
   sfx: SfxInfo[]
   learnings: Learnings
+  /** Several finished edits of the same footage, and which one is on the timeline. */
+  cuts: { id: string; name: string; seconds: number }[]
+  cutId: string | null
   storage: StorageSettings
   capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
 }
@@ -65,7 +68,10 @@ async function sendWithProgress<T>(path: string, body: FormData, onProgress?: (f
   }
 }
 
-export type EditMode = 'auto' | 'podcast' | 'standard' | 'reality' | 'documentary' | 'vlog'
+/** One video, one per activity in the footage, or both. */
+export type Split = 'one' | 'series' | 'activities' | 'both'
+export interface MemeInfo { id: string; name: string; when: string; thumb: string }
+export type EditMode = 'auto' | VideoGuess['mode']
 
 export const api = {
   jobs: () => req<Job[]>('GET', '/api/jobs'),
@@ -76,6 +82,7 @@ export const api = {
     return sendWithProgress<{ asset: MediaAsset; jobId: string }[]>('/api/media', fd, onProgress)
   },
   deleteMedia: (id: string) => req('DELETE', `/api/media/${id}`),
+  turn: (id: string) => req<MediaAsset>('POST', `/api/media/${id}/turn`, { degrees: 90 }),
   makePreview: (id: string) => req<{ jobId: string; asset: MediaAsset }>('POST', `/api/media/${id}/preview`, {}),
   transcribe: (id: string) => req<{ jobId: string }>('POST', `/api/media/${id}/transcribe`),
   learnStyle: (fields: { url?: string; file?: File; name?: string; videoType?: string; creator?: string }, onProgress?: (f: number) => void) => {
@@ -94,14 +101,22 @@ export const api = {
   updateMulticam: (id: string, patch: Partial<MulticamGroup>) => req<MulticamGroup>('PUT', `/api/multicam/${id}`, patch),
   matchColors: (id: string, ref?: number) => req<{ jobId: string }>('POST', `/api/multicam/${id}/color-match`, { ref }),
   deleteMulticam: (id: string) => req('DELETE', `/api/multicam/${id}`),
+  /** The edit without the footage, as a file to open elsewhere. */
+  saveEdit: (timeline: Timeline) => req<object>('POST', '/api/edit/save', { timeline }),
+  openEdit: (file: unknown) => req<{ timeline: Timeline; missing: string[] }>('POST', '/api/edit/open', file),
   saveTimeline: (tl: Timeline) => req('PUT', '/api/timeline', tl),
   append: (timeline: Timeline, src: { assetId?: string; multicamId?: string }) => req<Timeline>('POST', '/api/timeline/append', { timeline, ...src }),
   audioCheck: (timeline: Timeline) => req<AudioCheck>('POST', '/api/audio/check', { timeline }),
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
   prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
-  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: EditMode; tightenSilence?: boolean; title?: string; cast?: string }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: EditMode; tightenSilence?: boolean; title?: string; cast?: string; split?: Split }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  /** Another of the finished edits of this footage; the current one is kept as it is. */
+  openCut: (cutId: string, timeline: Timeline) => req<{ timeline: Timeline }>('POST', '/api/cuts/open', { cutId, timeline }),
+  memes: () => req<MemeInfo[]>('GET', '/api/memes'),
+  insertMeme: (body: { meme: string; timeline: Timeline; at: number; cutaway?: boolean; text?: string }) => req<{ timeline: Timeline }>('POST', '/api/memes/insert', body),
   approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
-  setMemory: (memory: string[]) => req<Learnings>('PUT', '/api/learn/memory', { memory }),
+  setMemory: (change: { memory?: string[]; told?: string[] }) => req<Learnings>('PUT', '/api/learn/memory', change),
+  recognize: () => req<Recognized>('GET', '/api/recognize'),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
   exportVideo: (timeline: Timeline, height = 1080) => req<{ jobId: string }>('POST', '/api/export', { timeline, height }),
   exports: () => req<{ name: string; url: string }[]>('GET', '/api/exports'),
