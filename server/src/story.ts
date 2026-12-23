@@ -274,7 +274,7 @@ export type Who = z.infer<typeof WhoSchema>;
  */
 async function whoIsWho(clips: Clip[], o: StoryOptions): Promise<Who> {
   const alone = clips.filter((c) => c.story.kind === "confessional").slice(0, 60);
-  const together = clips.filter((c) => c.story.kind !== "confessional" && c.story.kind !== "unusable" && /\b(?:walk|arriv|enter|climb|famil|group|team|couple|pos(?:e|es|ing)\b|introduc|line[sd]? up)/i.test(c.story.summary)).slice(0, 40);
+  const together = clips.filter((c) => c.story.kind !== "confessional" && c.story.kind !== "unusable" && /\b(?:walk|arriv|enter|climb|famil|group|team|couple|pos(?:e|es|ing)\b|introduc|line[sd]? up)/i.test(c.story.summary)).slice(0, 70);
   const blocks: unknown[] = [];
   for (const c of [...alone, ...together]) {
     const d = c.a.duration, m = c.story.moments.map((x) => x.at), times = alone.includes(c) ? [d * 0.4] : [m[0] ?? d * 0.3, m[1] ?? d * 0.7];
