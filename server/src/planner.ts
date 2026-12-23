@@ -9,8 +9,10 @@ import {
   type Ctx, DEFAULT_COLOR,
 } from "./engine.ts";
 import { HAND_OPS, cutRange, handEdit, type HandEdit, removeItems } from "./handedits.ts";
-import { remember } from "./learn.ts";
+import { isKnownWord, remember } from "./learn.ts";
+import { findMeme, isMeme, memeGuide } from "./memes.ts";
 import { SOUNDTRACKS, sfxDuration, sfxIds, soundGuide } from "./sfx.ts";
+import { SONGS, songFor } from "./songs.ts";
 import { speedOf } from "../../shared/frame.ts";
 import { timeMap } from "../../shared/overlays.ts";
 import { id } from "./store.ts";
@@ -77,6 +79,9 @@ const Op = z.object({
   fit: z.enum(["fill", "blur"]).nullable().describe("How a wide shot sits in a tall frame: fill = cropped, blur = all of it over a blurred copy"),
   fadeIn: z.number().nullable(),
   fadeOut: z.number().nullable(),
+  // memes, looks
+  look: z.enum(["plain", "name-tag", "family", "chapter", "meme"]).nullable().describe("add_text, edit_text: a dressed-up look. name-tag = reality show lower third (line 1 name, line 2 who they are); family = big gold family or team name (line 1 THE, line 2 the name, line 3 their tagline); chapter = section title (line 1 small, line 2 title, line 3 one sentence); meme = white letters with a black edge"),
+  cutaway: z.boolean().nullable().describe("insert_meme: true = shown over the picture while the talking goes on; false = full screen between two shots"),
   // remove_items
   itemIds: z.array(z.string()).nullable(),
 });
@@ -183,7 +188,7 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
       .map((g) => ({ name: g.name, mainAudio: g.mainAudio ?? "follows camera", angles: g.angles.map((a, i) => ({ index: i, label: a.label, audioOnly: ctx.media.find((m) => m.id === a.assetId)?.hasVideo === false })) })),
   };
   // what could be put in: every file, with what is known about it
-  const footage = ctx.media.filter((m) => !m.builtIn).slice(0, 400).map((m) => ({
+  const footage = ctx.media.filter((m) => !m.builtIn && !isMeme(m)).slice(0, 400).map((m) => ({
     id: m.id, name: m.name, seconds: Math.round(m.duration * 10) / 10, kind: m.photo ? "photo" : m.hasVideo === false ? "sound" : m.story?.kind ?? "video",
     ...(m.story ? { shows: m.story.summary.slice(0, 140), people: m.story.people, moments: m.story.moments.slice(0, 3) } : {}),
   }));
@@ -214,11 +219,15 @@ ${soundGuide}
   - move_item (itemId, then otherId + before, or start), swap_items (itemId, otherId), duplicate_item (itemId).
   - insert_clip (source, srcIn, srcOut or duration, then otherId + before, or start), replace_clip (itemId, source, srcIn): pick the file from the footage list by what it shows.
   - set_clip (itemId; speed, zoom, volume, fit, fadeIn, fadeOut, color): slow motion, closer, quieter, muted (volume 0), fades, or a look for one shot. Also volume and fades of a sound or music item.
-  - edit_text (itemId; text, position, size, textColor, animIn, animOut, start, duration): change words or a look that is already there instead of adding a second text.
-  - add_music (source, start, end, volume 0..2 where 0.5 is a bed under talking). Built-in tracks: ${SOUNDTRACKS.map((s) => `${s.id} (${s.about})`).join("; ")}. The user's own songs are in the footage list as kind "sound".
+  - edit_text (itemId; text, look, position, size, textColor, animIn, animOut, start, duration): change words or a look that is already there instead of adding a second text.
+  - add_music (source, start, end, volume 0..2 where 0.5 is a bed under talking). Pick a song for what is happening in that part; one song carries a whole activity, and it changes only where the activity or the mood does. To swap a song, remove the old item first. Built-in songs: ${[...SONGS, ...SOUNDTRACKS].map((s) => `${s.id} (${s.about})`).join("; ")}. The user's own songs are in the footage list as kind "sound".
 
 People often talk to the editor instead of typing: requests can ramble, repeat, correct themselves or name things loosely ("the part where they come up the stairs", "that first family"). Work out what they want done, do all of it, in one go, and don't ask back. Find shots by what they show, by what is said in them, and by what is selected or under the playhead. If they describe a result ("this drags", "I'm confused here", "make it funnier"), decide which edits get there, and make them. If they give a reason, fix the cause everywhere it occurs, not only the example.
 All times you give refer to the timeline as listed below, before any of your changes. Operations run in order.
+  - insert_meme (source: a meme id or the feeling it should have, start, duration 1.2 to 2.5, cutaway, text "top line\\nbottom line" or one bottom line or none). Pick the one that says what everyone is thinking at that moment; a cutaway over the line keeps the flow best. Memes: 
+${memeGuide()}
+  - fix_spelling (source: the wrong spelling, text: the right one): a name or word spelled wrong. Changes it everywhere: on screen, in captions, in what people say, and in later clips. Once for each wrong form that appears.
+  - match_levels: every voice equally loud from clip to clip. Use it for "match the levels", "some clips are too quiet".
 - set_audio: fix the main (dialogue) audio: audioChannels ("fill right with left" = left, "fill left with right" = right, mono, swap, stereo), gainDb, normalize, denoise, voice cleanup, and for multicam mainAudioAngle (which camera or recorder track supplies the sound; angles are listed in the timeline summary).
 - Full-length podcasts: use apply_style with podcast=true. It never cuts content from the middle; it trims only dead air at the start and end and times camera switches to the speaker.
 
@@ -304,6 +313,7 @@ async function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx):
           start: op.start ?? input.playhead, duration: Math.max(0.2, op.duration ?? 2),
           text: op.text ?? "Text", position: (op.position ?? "center") as Position, size: op.size ?? 9,
           color: op.textColor ?? "#ffffff", bold: true,
+          ...(op.look && op.look !== "plain" ? { look: op.look } : {}),
           animIn: (op.animIn ?? "pop") as TextAnim, animOut: (op.animOut ?? "fade") as TextAnim,
           ...(op.counter ? { counter: op.counter } : {}),
           ...(op.layout ? { layout: op.layout } : {}),
@@ -444,6 +454,24 @@ async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<s
   const k = Math.max(v1.findIndex((i) => input.selectedItemIds.includes(i.id)), v1.findIndex((i) => input.playhead >= i.start && input.playhead < i.start + i.duration && !input.selectedItemIds.length));
   const it = v1[k], say = async (e: HandEdit, done: string) => [(await handEdit(tl, e, ctx)) ?? done];
 
+  // "it's Kris, not Chris", "change Smyth to Smith": a word that is really in there, spelled wrong
+  const said = input.prompt.trim().replace(/[.!?]+$/, ""), W = "[\"“']?([\\p{L}'’-]{2,})[\"”']?";
+  const isnt = said.match(new RegExp(`${W},?\\s+(?:and )?not\\s+${W}(?:\\s|$)`, "iu")), to = said.match(new RegExp(`\\b(?:change|rename|replace|fix|correct)\\s+(?:the (?:name|word|spelling)(?: of)? )?${W}\\s+(?:to|with|into)\\s+${W}(?: everywhere)?$`, "iu"));
+  const spell = isnt ? { from: isnt[2], to: isnt[1] } : to ? { from: to[1], to: to[2] } : null;
+  if (spell && !/^(this|that|it|the|shot|clip|music|song)$/i.test(spell.from) && isKnownWord(tl, spell.from)) return say({ op: "fix_spelling", source: spell.from, text: spell.to }, `Changed "${spell.from}" to "${spell.to}" everywhere. New clips will be spelled that way too.`);
+  if (/\b(match|balance|equal|even|same)\b.*\b(levels?|volumes?|audio|sound|loudness)\b|\b(levels?|volumes?|audio|sound)\b.*\b(match|matched|equal|even|the same)\b/.test(p)) {
+    if (tl.audio) tl.audio.normalize = true;
+    return say({ op: "match_levels" }, "Matched the sound from clip to clip, so every voice plays equally loud.");
+  }
+  if (/\bmemes?\b/.test(p)) {
+    const words = input.prompt.match(/["“]([^"”]+)["”]/)?.[1] ?? input.prompt.match(/\b(?:that says|saying|with the words)\s+(.+)$/i)?.[1];
+    const which = p.replace(/["“][^"”]*["”]|\b(?:that says|saying|with the words)\b.*$/g, " ");
+    const mid = findMeme(which);
+    if (!mid) return ["Which meme? Name one or the feeling, like \"add a confused meme here\" or \"this is fine meme\". The Memes button shows them all."];
+    const over = /\b(over|while|cut ?away|during|on top)\b/.test(p), sel = selectedRange(tl, input.selectedItemIds);
+    return say({ op: "insert_meme", source: mid, start: over ? sel?.start ?? input.playhead : sel?.end ?? input.playhead, cutaway: over, text: words }, over ? "Put the meme over the picture; the sound goes on underneath." : "Dropped the meme in.");
+  }
+
   const part = p.match(/(?:cut|take|remove|delete|lose|get rid of)(?: out)?(?: everything| the part| the bit| it)? (?:from|between) (.+?) (?:to|and|through|until) (.+?)(?: out)?$/);
   if (part) {
     const b = seconds(part[2]), a = seconds(part[1]) ?? (/start|beginning/.test(part[1]) ? 0 : null);
@@ -454,11 +482,33 @@ async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<s
     const n = seconds(ends[2])!, all = v1.reduce((e, i) => Math.max(e, i.start + i.duration), 0);
     return [cutRange(tl, ends[1] === "first" ? 0 : all - n, ends[1] === "first" ? n : all) ? `Took off the ${ends[1]} ${n} seconds.` : "There is nothing there."];
   }
-  const music = p.match(/\b(?:add|put|play|lay)\b.*\b(?:music|song|track|beat)\b/);
-  if (music) {
+  // the song that plays at the playhead, with the parts it was split into; every song when asked for all of it
+  const songs = tl.tracks.flatMap((t) => t.items).filter((i) => i.type === "audio" && ctx.media.find((m) => m.id === i.assetId)?.hasVideo === false);
+  const here = songs.find((i) => input.selectedItemIds.includes(i.id)) ?? songs.find((i) => input.playhead >= i.start && input.playhead < i.start + i.duration);
+  const about = /\b(?:music|songs?|track|beat)\b/.test(p);
+  if (about && /\b(?:remove|delete|lose|get rid of|no|without|take (?:out|off)|take .* (?:out|off))\b/.test(p)) {
+    const gone = /\b(?:this|that|here)\b/.test(p) && here ? songs.filter((i) => i.type === "audio" && here.type === "audio" && i.assetId === here.assetId) : songs;
+    if (!gone.length) return ["There is no music in this edit."];
+    removeItems(tl, gone.map((i) => i.id));
+    return [gone.length < songs.length ? "Took that song out." : "Took the music out."];
+  }
+  const music = /\b(?:add|put|play|lay)\b.*\b(?:music|song|track|beat)\b/.test(p);
+  const swap = about && /\b(?:change|swap|replace|switch|different|another|new)\b/.test(p);
+  // two songs at once is never what anyone means by "add some party music"
+  if ((swap || music) && here?.type === "audio") {
+    const old = songs.filter((i) => i.type === "audio" && i.assetId === here.assetId), from = Math.min(...old.map((i) => i.start)), to = Math.max(...old.map((i) => i.start + i.duration));
+    const used = new Set(songs.map((i) => (i.type === "audio" ? i.assetId.replace(/^music_/, "") : "")));
+    const own = ctx.media.find((m) => m.hasVideo === false && !m.builtIn && p.includes(m.name.toLowerCase().replace(/\.[a-z0-9]+$/, "")));
+    const next = own ?? SONGS.find((s) => p.includes(s.name.toLowerCase())) ?? SONGS.find((s) => s.id === songFor(p, used, true))!;
+    const wrong = await handEdit(tl, { op: "add_music", source: next.id, start: from, end: to }, ctx);
+    if (wrong) return [wrong];
+    removeItems(tl, old.map((i) => i.id));
+    return [`Changed the song here to "${next.name}".`];
+  }
+  if (swap || music) {
     const own = ctx.media.filter((m) => m.hasVideo === false && !m.builtIn);
     const named = own.find((m) => p.includes(m.name.toLowerCase().replace(/\.[a-z0-9]+$/, "")));
-    const built = SOUNDTRACKS.find((s) => p.includes(s.name.toLowerCase().replace(/ \(.*/, ""))) ?? SOUNDTRACKS.find((s) => s.id === "jolly-drama")!;
+    const built = [...SONGS, ...SOUNDTRACKS].find((s) => p.includes(s.name.toLowerCase().replace(/ \(.*/, ""))) ?? SONGS.find((s) => s.id === songFor(p, new Set(), true))!;
     const sel = selectedRange(tl, input.selectedItemIds), song = named ?? own[0];
     return say({ op: "add_music", source: song?.id ?? built.id, start: sel?.start ?? (/here/.test(p) ? input.playhead : 0), end: sel?.end }, `Put "${song?.name ?? built.name}" under ${sel ? "the selected part" : "the edit"}. It dips when people talk.`);
   }

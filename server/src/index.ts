@@ -7,7 +7,8 @@ import path from "node:path";
 import type { Aspect, ColorGrade, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline, Recognized, VideoGuess } from "../../shared/types.ts";
 import { aiEnabled } from "./ai.ts";
 import { findClips } from "./clips.ts";
-import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveAudio, resolveSource } from "./engine.ts";
+import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
+import { handEdit } from "./handedits.ts";
 import { HDR_LOOK, analyze, channelLevels, ffmpegPath, resolveFfmpeg, frameJpeg, needsPreview, probe, run, thumbnail, waveformThumb } from "./ffmpeg.ts";
 import { angleClips, flatClips, isNeutral } from "./angles.ts";
 import { addToMulticam, colorMatch, createMulticam, editClips, pickBestAudio, resyncMulticam, type ClipEdit } from "./multicam.ts";
@@ -16,7 +17,8 @@ import { runPrompt } from "./planner.ts";
 import { frameSize, renderTimeline } from "./render.ts";
 import { ensureSfx } from "./sfx.ts";
 import { formatIn, type Playbook, playbook } from "./formats.ts";
-import { makeStory } from "./story.ts";
+import { type StoryOptions, type StoryResult, makeStory } from "./story.ts";
+import { memeList } from "./memes.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
 import { DATA_DIR, db, DIRS, assetPath, getJob, id, listJobs, save, startJob, urlFor } from "./store.ts";
 import { learnStyle } from "./style.ts";
@@ -24,7 +26,7 @@ import { DEFAULT_DNA } from "./editor.ts";
 import { seedBuiltins } from "./builtins.ts";
 import { footageAspect, pictureAt } from "../../shared/frame.ts";
 import { isClear, recognize } from "./recognize.ts";
-import { learnFromApproved, learnFromReference, learnings, rules } from "./learn.ts";
+import { learnFromApproved, learnFromReference, learnings, rules, spellWords } from "./learn.ts";
 import { transcribe, transcriptionEnabled } from "./transcribe.ts";
 import { PHOTO_EXT, photoClip } from "./photo.ts";
 import { type EditFile, openEdit, saveEdit } from "./editfile.ts";
@@ -86,6 +88,7 @@ app.get("/api/state", (_req, res) => {
   res.json({
     media: db.media, presets: db.presets, multicams: db.multicams, timeline: db.timeline,
     accounts: db.accounts, posts: db.posts, sfx: sfxLib, learnings: learnings(), storage: db.storage,
+    cuts: db.cuts.map((c) => ({ id: c.id, name: c.name, seconds: timelineDuration(c.id === db.cutId && db.timeline ? db.timeline : c.timeline) })), cutId: db.cutId,
     capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
   });
 });
@@ -146,7 +149,7 @@ function transcribeJob(asset: MediaAsset) {
   if (j?.status === "running") return j;
   const job = startJob("transcribe", async (u) => {
     if (!db.media.includes(asset)) return { id: asset.id };
-    try { asset.transcript = await transcribe(assetPath(asset), u); save(); } finally { transcribeJobs.delete(asset.id); }
+    try { asset.transcript = await transcribe(assetPath(asset), u); spellWords(asset.transcript.words); save(); } finally { transcribeJobs.delete(asset.id); }
     return { id: asset.id };
   }, asset.name, "speech");
   transcribeJobs.set(asset.id, job.id);
@@ -571,11 +574,41 @@ app.put("/api/timeline", wrap((req, res) => {
   res.json({ ok: true });
 }));
 /** The edit as a small file, to open in another copy of the project. */
-app.post("/api/edit/save", wrap((req, res) => { res.json(saveEdit((req.body?.timeline as Timeline) ?? db.timeline!)); }));
+app.post("/api/edit/save", wrap((req, res) => {
+  const tl = (req.body?.timeline as Timeline) ?? db.timeline!;
+  res.json(saveEdit(tl, db.cuts.map((c) => (c.id === db.cutId ? { ...c, timeline: tl } : c))));
+}));
+/** Keeps a set of finished edits side by side, with one of them on the timeline. */
+function setCuts(cuts: { name: string; timeline: Timeline }[] | undefined, open: Timeline) {
+  db.cuts = (cuts ?? []).map((c) => ({ id: id("cut"), name: c.name, timeline: c.timeline }));
+  const now = JSON.stringify(open);
+  db.timeline = JSON.parse(now) as Timeline;
+  db.cutId = db.cuts.find((c) => JSON.stringify(c.timeline) === now)?.id ?? db.cuts[0]?.id ?? null;
+  save();
+}
+/** Switches to another of the finished edits; the one on the timeline is kept as it is now. */
+app.post("/api/cuts/open", wrap((req, res) => {
+  const { cutId, timeline } = req.body as { cutId: string; timeline?: Timeline };
+  const next = db.cuts.find((c) => c.id === cutId), now = db.cuts.find((c) => c.id === db.cutId);
+  if (!next) throw new Error("That video isn't here any more");
+  if (now) now.timeline = structuredClone(timeline ?? db.timeline!);
+  db.timeline = structuredClone(next.timeline);
+  db.cutId = next.id;
+  save();
+  res.json({ timeline: db.timeline });
+}));
+app.get("/api/memes", (_req, res) => { res.json(memeList()); });
+app.post("/api/memes/insert", wrap(async (req, res) => {
+  const { meme, timeline, at, cutaway, text } = req.body as { meme: string; timeline: Timeline; at: number; cutaway?: boolean; text?: string };
+  const tl = structuredClone(timeline), wrong = await handEdit(tl, { op: "insert_meme", source: meme, start: at, cutaway, text }, ctx());
+  if (wrong) throw new Error(wrong);
+  db.timeline = tl;
+  save();
+  res.json({ timeline: tl });
+}));
 app.post("/api/edit/open", wrap(async (req, res) => {
   const r = await openEdit(req.body as EditFile);
-  db.timeline = r.timeline;
-  save();
+  setCuts(r.cuts, r.timeline);
   res.json(r);
 }));
 app.post("/api/timeline/append", wrap((req, res) => {
@@ -645,10 +678,8 @@ app.post("/api/prompt", wrap((req, res) => {
   if (book && whole && !selected.length && db.media.length) {
     const job = startJob("prompt", async (u) => {
       await settled(db.media, u);
-      const r = await makeStory(db.media, book, { brief: body.prompt, seconds: lengthIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : /\b(widescreen|horizontal|landscape|16:9)\b/i.test(body.prompt) ? "16:9" : undefined, memory: rules() }, ctx(), u);
-      db.timeline = r.timeline;
-      save();
-      return r;
+      const r = await makeStory(db.media.filter((m) => !m.builtIn), book, { brief: body.prompt, seconds: lengthIn(body.prompt), ...wordsIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : /\b(widescreen|horizontal|landscape|16:9)\b/i.test(body.prompt) ? "16:9" : undefined, memory: rules() }, ctx(), u);
+      return keepStory(r);
     }, `${book.name} · ${body.prompt.slice(0, 40)}`);
     res.json({ jobId: job.id });
     return;
@@ -687,9 +718,22 @@ async function settled(assets: MediaAsset[], u: (p: number, m: string) => void) 
   }
 }
 /** "10 minute", "45 sec": the length asked for in a sentence. */
+const COUNT: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", fifteen: "15", twenty: "20", thirty: "30", sixty: "60", ninety: "90" };
 function lengthIn(text?: string): number | null {
-  const m = /(\d+(?:\.\d+)?)\s*-?\s*(min|sec|hour)/i.exec(text ?? "");
+  const m = /(\d+(?:\.\d+)?)\s*-?\s*(min|sec|hour)/i.exec((text ?? "").replace(/\b[a-z]+\b/gi, (w) => COUNT[w.toLowerCase()] ?? w));
   return m ? Number(m[1]) * ({ min: 60, sec: 1, hour: 3600 } as Record<string, number>)[m[2].toLowerCase()] : null;
+}
+
+/** "3 minutes or less", "one video for each activity", "do both": how many videos, and whether the length is a ceiling. */
+function wordsIn(text = ""): Pick<StoryOptions, "atMost" | "split"> {
+  const many = /\b(?:video|clip|episode|reel|short|edit)s?\s+(?:per|for (?:each|every)|by)\s+(?:activity|event|day|part|thing|round|game)|\b(?:split|separate|break|divide)\w*\b[^.]{0,40}\b(?:activit(?:y|ies)|episodes?|parts|videos|events)\b|\b(?:episodes|a series|mini[- ]?series|multiple videos|several videos)\b/i.test(text);
+  const both = many && /\bboth\b|\b(?:and|plus|also)\b[^.]{0,30}\b(?:one|a|full|whole|main|single) (?:\w+ ){0,3}(?:video|version|edit)\b[^.]{0,40}\b(?:everything|all|whole)\b/i.test(text);
+  return { ...(/\bor (?:less|under|shorter)\b|\b(?:under|at most|no (?:more|longer) than|max(?:imum)?|less than|within|up to)\b/i.test(text) ? { atMost: true } : {}), ...(many ? { split: both ? "both" : "activities" } : {}) };
+}
+/** A finished story goes on the timeline; a series is kept side by side. */
+function keepStory(r: StoryResult): StoryResult {
+  setCuts(r.cuts, r.timeline);
+  return { ...r, cuts: undefined };
 }
 
 /** No style picked: cut the way the user has been cutting (learned from approved edits), else like a careful human editor. */
@@ -726,21 +770,19 @@ app.get("/api/recognize", wrap(async (_req, res) => {
  * then applies a saved style or a clean default, optional captions, format and length cap.
  */
 app.post("/api/autoedit", wrap((req, res) => {
-  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | VideoGuess["mode"]; tightenSilence?: boolean; title?: string; cast?: string };
+  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | VideoGuess["mode"]; tightenSilence?: boolean; title?: string; cast?: string; split?: StoryOptions["split"] };
   const preset = body.presetId ? db.presets.find((p) => p.id === body.presetId) : undefined;
   if (body.presetId && !preset) throw new Error("That style no longer exists");
-  const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.map((m) => m.id));
+  const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.filter((m) => !m.builtIn).map((m) => m.id)); // songs and memes the editor fetched are not footage
   if (!wanted.size) throw new Error("Import some footage first");
   // "reality style" typed anywhere, or picked: the story editor builds it from all the footage
   const book = playbook(body.mode) ?? (body.mode === undefined || body.mode === "auto" ? formatIn(body.prompt) : undefined);
   const assets = db.media.filter((m) => wanted.has(m.id));
   const story = async (style: Playbook, u: (p: number, m: string) => void, why?: string) => {
     await settled(assets, u);
-    const r = await makeStory(assets, style, { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) ? null : lengthIn(body.prompt)), aspect: body.aspect, captions: body.captions, memory: rules() }, ctx(), u);
+    const r = await makeStory(assets, style, { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) && !wordsIn(body.prompt).atMost ? null : lengthIn(body.prompt)), ...wordsIn(body.prompt), ...(body.split ? { split: body.split } : {}), aspect: body.aspect, captions: body.captions, memory: rules() }, ctx(), u);
     if (why) r.explanation.unshift(why);
-    db.timeline = r.timeline;
-    save();
-    return r;
+    return keepStory(r);
   };
   if (book) {
     const job = startJob("autoedit", (u) => story(book, u), `Auto edit · ${book.name}`);
@@ -819,8 +861,7 @@ app.post("/api/autoedit", wrap((req, res) => {
       const extra = await runPrompt({ prompt: extras, timeline: tl, presets: [], selectedItemIds: [], playhead: 0, history: body.history ?? [], memory: rules() }, ctx());
       result = { timeline: extra.timeline, explanation: [...explanation, ...extra.explanation], usedAI: extra.usedAI };
     }
-    db.timeline = result.timeline;
-    save();
+    setCuts(undefined, result.timeline);
     return result;
   });
   job.label = preset ? `Auto edit · ${preset.name}` : body.mode === "podcast" ? "Auto edit · Podcast" : "Auto edit";

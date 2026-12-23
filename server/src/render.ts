@@ -8,9 +8,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, ExportNote, FlashItem, MediaAsset, SfxItem, Timeline, TimelineItem } from "../../shared/types.ts";
+import type { Aspect, AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, ExportNote, FlashItem, MediaAsset, SfxItem, TextItem, Timeline, TimelineItem } from "../../shared/types.ts";
 import { clipFit, pictureAt, skipInto, speedOf } from "../../shared/frame.ts";
 import { type Ctx, fileBoundaries, mainTrack, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
+import { textArea } from "../../shared/textlook.ts";
 import { fixFor } from "./angles.ts";
 import { FONTS_DIR, buildAss, fontsAvailable } from "./ass.ts";
 import { HDR_TO_SDR, hasFilter, probe, run } from "./ffmpeg.ts";
@@ -287,7 +288,9 @@ async function renderPiece(
     tracks: tl.tracks.map((t) => ({ ...t, items: t.id === "V1" ? [] : t.items.filter((i) => ids.has(i.id)).map((i) => ({ ...i, start: i.start + shift })) })),
     captionCues: cues.map((c) => ({ ...c, start: c.start + shift, end: c.end + shift })),
   };
-  const ass = buildAss(local, W, H, roll, roll + E - S);
+  // words sit on the real picture, which only the whole edit knows (a title can run over several shots)
+  const areas = new Map(tl.tracks.flatMap((t) => t.items).filter((i): i is TextItem => i.type === "text" && ids.has(i.id)).map((i) => [i.id, textArea(i, tl, (c) => resolveSource(c, c.srcIn, ctx)?.asset, W / H)]));
+  const ass = buildAss(local, W, H, roll, roll + E - S, (i) => areas.get(i.id)!);
 
   const args: string[] = [], filters: string[] = [], stamps: unknown[] = [];
   let input = 0;

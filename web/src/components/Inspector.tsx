@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import type { AudioSettings, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, Timeline, TimelineItem } from '../../../shared/types'
+import type { AudioSettings, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, TextLook, Timeline, TimelineItem } from '../../../shared/types'
 import { api, type AudioCheck, type SfxInfo } from '../api'
 import { captionCues, findItem, mainAngleOf } from '../timeline'
 import { speedOf } from '../../../shared/frame'
+import { TEXT_LOOKS } from '../../../shared/textlook'
 import { SYNC_METHODS } from './MediaBin'
 
 interface Props {
@@ -278,8 +279,16 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
       {item.type === 'text' && (
         <>
           <label className="field"><span>Text {item.counter && <em>use {'{n}'} for the number</em>}</span>
-            <input value={item.text} onChange={(e) => edit((it) => { if (it.type === 'text') it.text = e.target.value })} />
+            <textarea id="text-words" rows={Math.min(5, Math.max(2, item.text.split('\n').length))} value={item.text} onChange={(e) => edit((it) => { if (it.type === 'text') it.text = e.target.value })} />
           </label>
+          {!item.counter && (
+            <label className="field"><span>Look</span>
+              <select value={item.look ?? ''} onChange={(e) => edit((it) => { if (it.type === 'text') { if (e.target.value) it.look = e.target.value as TextLook; else delete it.look } })}>
+                <option value="">Plain</option>{TEXT_LOOKS.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+            </label>
+          )}
+          {item.look && !item.counter && <p className="hint">{TEXT_LOOKS.find((l) => l.id === item.look)?.lines}</p>}
           <label className="field"><span>Position</span>
             <div className="pos-grid">
               {POS.map((p) => <button key={p} className={item.position === p ? 'on' : ''} title={p} onClick={() => edit((it) => { if (it.type === 'text') it.position = p })} />)}

@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { MediaAsset } from "../../shared/types.ts";
-import { probe, waveformThumb } from "./ffmpeg.ts";
+import { loudness, probe, waveformThumb } from "./ffmpeg.ts";
+import { grab } from "./grab.ts";
+import { SONGS, songUrl } from "./songs.ts";
 import { DIRS, assetPath, db, save, urlFor } from "./store.ts";
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../assets");
@@ -55,6 +57,10 @@ const SOUNDS: [string, string, number, string][] = [
   ["pop", "Pop", 0.2, "a small label or picture popping up"],
   ["click", "Click", 0.1, "a tiny tick for a small label"],
 ];
+/** Cartoon sounds: there for whoever asks for one by name, never picked by the automatic edits. */
+const SILLY = new Set(["dun-dun-dun", "sting-shock", "sting-reveal", "womp-womp", "sad-trombone", "ta-da", "rimshot", "awkward-pluck", "tiptoe", "boing", "crickets", "crow", "record-scratch", "rewind", "buzzer", "correct", "cash-register", "cowbell", "angels", "magic", "church-bell", "big-ding", "ding", "drum-roll", "thunder", "door-slam", "pop"]);
+/** What an automatic edit may use: hits, builds and real sounds, or everything when the maker wants it goofy. */
+export const tastefulSounds = (goofy: boolean) => SOUNDS.filter(([id]) => goofy || !SILLY.has(id)).map(([id, , , when]) => ({ id, when }));
 export const sfxIds = SOUNDS.map(([id]) => id);
 export const soundGuide = SOUNDS.map(([id, , , when]) => `${id}: ${when}`).join("\n");
 export const sfxPath = (sid: string) => path.join(ASSETS, "sounds", `${sfxIds.includes(sid) ? sid : "ding"}.mp3`);
@@ -84,18 +90,27 @@ export const SOUNDTRACKS: SoundtrackInfo[] = [
   { id: "jolly-drama", name: "Reality drama", about: "low pulsing strings and soft hits, no tune: tension under an argument, judging, waiting for a result" },
 ];
 
+/** Every song an edit can use without the maker bringing one. Carols only when they ask for Christmas music. */
+export const songList = (carols: boolean): SoundtrackInfo[] => [...SONGS.map((x) => ({ id: x.id, name: x.name, about: x.about })), ...(carols ? SOUNDTRACKS.filter((x) => x.christmas) : [])];
+/** Seconds to skip at the start of a song. */
+export const songLead = (assetId: string) => SONGS.find((x) => `music_${x.id}` === assetId)?.lead ?? 0;
+
 /** A built-in track as media in this project, added the first time it is used. */
 export async function soundtrack(sid: string): Promise<MediaAsset | null> {
-  const t = SOUNDTRACKS.find((x) => x.id === sid), from = path.join(ASSETS, "music", `${sid}.mp3`);
-  if (!t || !fs.existsSync(from)) return null;
+  const song = SONGS.find((x) => x.id === sid), t = song ?? SOUNDTRACKS.find((x) => x.id === sid), from = path.join(ASSETS, "music", `${sid}.mp3`);
+  if (!t || (!song && !fs.existsSync(from))) return null;
   const aid = `music_${sid}`, have = db.media.find((m) => m.id === aid);
   if (have && fs.existsSync(assetPath(have))) return have;
-  if (have) db.media.splice(db.media.indexOf(have), 1); // its file was cleaned up: make it again
   const file = path.join(DIRS.media, `${aid}.mp3`), thumb = path.join(DIRS.thumbs, `${aid}.jpg`);
-  fs.copyFileSync(from, file);
+  if (song) {
+    const got = await grab(songUrl(song));
+    if (!got) { console.warn(`music: "${song.name}" couldn't be downloaded`); return null; }
+    fs.writeFileSync(file, got);
+  } else fs.copyFileSync(from, file);
+  if (have) db.media.splice(db.media.indexOf(have), 1); // its file was cleaned up: this is the new one
   const info = await probe(file, t.name);
   await waveformThumb(file, thumb);
-  const asset: MediaAsset = { id: aid, name: t.name, url: urlFor(file), thumb: urlFor(thumb), ...info, createdAt: Date.now(), builtIn: true, analysis: { duration: info.duration, scenes: [], silences: [], loudness: -16, envelope: [], brightness: 0, saturation: 0, warmth: 0 } };
+  const asset: MediaAsset = { id: aid, name: t.name, url: urlFor(file), thumb: urlFor(thumb), ...info, createdAt: Date.now(), builtIn: true, analysis: { duration: info.duration, scenes: [], silences: [], loudness: song ? await loudness(file) : -16, envelope: [], brightness: 0, saturation: 0, warmth: 0 } };
   db.media.push(asset);
   save();
   return asset;

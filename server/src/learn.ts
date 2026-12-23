@@ -25,6 +25,35 @@ export function remember(said: string[]): string[] {
   return fresh;
 }
 
+/** The word itself, also as "the Smiths" and "Smith's". */
+const wordish = (w: string) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(s|['’]s)?(?![\\p{L}\\p{N}])`, "giu");
+/** Puts the right spelling in, keeping CAPITALS where they were. */
+const respell = (text: string, from: string, to: string) => text.replace(wordish(from), (m, s = "") => (m.length > 1 && m === m.toUpperCase() && m !== m.toLowerCase() ? to.toUpperCase() : /^\p{Lu}/u.test(m) ? to[0].toUpperCase() + to.slice(1) : to) + s);
+
+/** A name the machine heard wrong, fixed everywhere: words on screen, what people say, who is who. Remembered for new clips. Returns how many places changed. */
+export function fixSpelling(tl: Timeline, from: string, to: string): number {
+  let n = 0;
+  const fix = (t: string) => { const x = respell(t, from, to); if (x !== t) n++; return x; };
+  for (const cut of [tl, ...db.cuts.map((c) => c.timeline)]) for (const i of cut.tracks.flatMap((t) => t.items)) if (i.type === "text") i.text = fix(i.text);
+  for (const m of db.media) {
+    for (const w of m.transcript?.words ?? []) w.text = fix(w.text);
+    if (m.story) { m.story.people = m.story.people.map(fix); m.story.summary = fix(m.story.summary); }
+  }
+  const L = learnings();
+  L.spelling = [{ from, to }, ...(L.spelling ?? []).filter((x) => x.from.toLowerCase() !== from.toLowerCase() && x.from.toLowerCase() !== to.toLowerCase())].slice(0, 200);
+  save();
+  return n;
+}
+/** The user's spellings in a new transcript. */
+export function spellWords(words: { text: string }[]) {
+  for (const s of learnings().spelling ?? []) for (const w of words) w.text = respell(w.text, s.from, s.to);
+}
+/** Whether a word turns up in this edit or in anything that is said: tells "Kris not Chris" from "warm not cold". */
+export function isKnownWord(tl: Timeline, w: string): boolean {
+  const re = wordish(w), has = (t: string) => { re.lastIndex = 0; return re.test(t); };
+  return tl.tracks.some((t) => t.items.some((i) => i.type === "text" && has(i.text))) || db.media.some((m) => m.story?.people.some(has) || m.transcript?.words.some((x) => has(x.text)));
+}
+
 /** Measurable facts about a finished edit. */
 export function editStats(tl: Timeline): Record<string, number | string> {
   const items = tl.tracks.flatMap((t) => t.items);

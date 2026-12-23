@@ -1,6 +1,10 @@
 /* the same two files the export draws with, so text looks the same in both */
 @font-face { font-family: 'Inter'; font-weight: 800 900; src: url('/fonts/Inter-ExtraBold.ttf'); font-display: swap; }
 @font-face { font-family: 'Inter'; font-weight: 600 700; src: url('/fonts/Inter-SemiBold.ttf'); font-display: swap; }
+@font-face { font-family: 'Bebas Neue'; src: url('/fonts/BebasNeue-Regular.ttf'); }
+@font-face { font-family: 'Anton'; src: url('/fonts/Anton-Regular.ttf'); }
+@font-face { font-family: 'Choppa Serif Black'; src: url('/fonts/ChoppaSerif-Black.ttf'); }
+@font-face { font-family: 'Choppa Serif Italic'; src: url('/fonts/ChoppaSerif-Italic.ttf'); }
 :root {
   --bg: #0b0c0f;
   --panel: #14161b;
@@ -656,3 +660,15 @@ button.icon-only { display: inline-grid; place-items: center; padding: 6px 8px; 
 .rec-pick { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: none; border: 0; padding: 6px; }
 .rec-pick span { font-size: 12px; font-weight: 400; }
 .rec-go { flex: none; }
+
+/* memes and finished videos */
+.memes { background: var(--panel); border: 1px solid var(--line-2); border-radius: 14px; padding: 16px; width: min(860px, 100%); display: flex; flex-direction: column; gap: 12px; }
+.memes-head, .memes-foot { display: flex; gap: 8px; align-items: center; }
+.memes-head h3 { margin: 0; }
+.memes-head input, .memes-foot input { flex: 1; min-width: 0; }
+.meme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; overflow: auto; min-height: 160px; }
+.meme-grid button { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; text-align: left; font-size: 12px; }
+.meme-grid button.on { border-color: var(--accent); }
+.meme-grid img { width: 100%; height: 96px; object-fit: contain; background: #000; border-radius: 6px; }
+.cut-pick { max-width: 260px; }
+.top button { white-space: nowrap; }

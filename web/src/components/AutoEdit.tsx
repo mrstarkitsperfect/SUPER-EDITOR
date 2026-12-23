@@ -1,7 +1,7 @@
 import { flatClips } from '../timeline'
 import { useEffect, useRef, useState } from 'react'
 import type { Aspect, MediaAsset, MulticamGroup, Preset } from '../../../shared/types'
-import type { EditMode } from '../api'
+import type { EditMode, Split } from '../api'
 import { Recognize } from './Recognize'
 
 export interface AutoEditOptions {
@@ -14,6 +14,7 @@ export interface AutoEditOptions {
   tightenSilence?: boolean
   title?: string
   cast?: string
+  split?: Split
 }
 
 interface Props {
@@ -40,7 +41,12 @@ const LENGTHS: { label: string; value: number | null }[] = [
 ]
 
 const STORY_LENGTHS: { label: string; value: number | null }[] = [
-  { label: 'Best fit', value: null }, { label: '3 min', value: 180 }, { label: '5 min', value: 300 }, { label: '10 min', value: 600 }, { label: '20 min', value: 1200 }, { label: '30 min', value: 1800 }, { label: '45 min', value: 2700 },
+  { label: 'Best fit', value: null }, { label: '60s or less', value: 60 }, { label: '3 min or less', value: 180 }, { label: '5 min', value: 300 }, { label: '10 min', value: 600 }, { label: '20 min', value: 1200 }, { label: '30 min', value: 1800 }, { label: '45 min', value: 2700 },
+]
+const SPLITS: { id: Split; label: string; hint: string }[] = [
+  { id: 'one', label: 'One video', hint: 'Everything in one video, a section for each thing you did' },
+  { id: 'activities', label: 'One per activity', hint: 'A short video for each thing you did, 3 minutes or less unless you pick another length' },
+  { id: 'both', label: 'Both', hint: 'The one with everything, and one for each activity. Switch between them at the top' },
 ]
 const STORIES: { id: EditMode; label: string; what: string; notes: string }[] = [
   { id: 'reality', label: 'Reality show', what: 'Finds the confessionals, builds scenes in the order they happened, and cuts to what people said about each moment. Families or people first, title, name tags, day and place cards, music under talking.', notes: 'What happened, who fell out with who, the funny parts. Example: "Girls trip to a lake house. Bri fell in the water, somebody ate Maya\'s cake. Funny, a little messy."' },
@@ -59,6 +65,7 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
   const [extras, setExtras] = useState('')
   const [mode, setMode] = useState<EditMode>('auto')
   const [storyLen, setStoryLen] = useState(0)
+  const [split, setSplit] = useState<Split | null>(null)
   const [title, setTitle] = useState('')
   const [cast, setCast] = useState('')
   const [notes, setNotes] = useState('')
@@ -81,7 +88,7 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
 
   const run = () => story ? onRun({
     mode, maxDuration: STORY_LENGTHS[storyLen].value, captions, aspect: FORMATS[format].aspect,
-    prompt: notes.trim() || undefined, title: title.trim() || undefined, cast: cast.trim() || undefined,
+    prompt: notes.trim() || undefined, title: title.trim() || undefined, cast: cast.trim() || undefined, split: split ?? undefined,
   }) : onRun({
     presetId: presetId || undefined,
     aspect: FORMATS[format].aspect,
@@ -129,7 +136,7 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
           <label className="ae-row"><span className="ae-label">Title</span><input className="ae-extras" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Optional. Left empty, one is written for you" /></label>
           <p className="ae-status">
             {unready ? `Still studying ${unready} of ${loose.length} clips. You can start now; it waits for them. ` : unheard && transcriptionOn ? `Still writing down what is said in ${unheard} clip${unheard > 1 ? 's' : ''}. You can start now; it waits for them. ` : `All ${loose.length} clips are ready. `}
-            {songs ? `${songs} music track${songs > 1 ? 's' : ''} will play underneath.` : 'Link a song or two as well and they play underneath.'}
+            {songs ? `${songs} music track${songs > 1 ? 's' : ''} will play underneath.` : 'Songs that fit each part are picked for you; link your own and those play instead.'}
           </p>
         </>
       )}
@@ -163,6 +170,11 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
         <span className="ae-label">Length</span>
         <div className="seg small">{story ? STORY_LENGTHS.map((l, i) => <button key={l.label} className={storyLen === i ? 'on' : ''} onClick={() => setStoryLen(i)}>{l.label}</button>) : LENGTHS.map((l, i) => <button key={l.label} className={len === i ? 'on' : ''} onClick={() => setLen(i)}>{l.label}</button>)}</div>
       </div>
+
+      {story && <div className="ae-row">
+        <span className="ae-label">Videos</span>
+        <div className="seg small">{SPLITS.map((s) => <button key={s.id} className={(split ?? 'one') === s.id ? 'on' : ''} onClick={() => setSplit(s.id)} title={s.hint}>{s.label}</button>)}</div>
+      </div>}
 
       <label className="ae-row check">
         <span className="ae-label">Captions</span>

@@ -13,6 +13,9 @@ export interface AppState {
   posts: ScheduledPost[]
   sfx: SfxInfo[]
   learnings: Learnings
+  /** Several finished edits of the same footage, and which one is on the timeline. */
+  cuts: { id: string; name: string; seconds: number }[]
+  cutId: string | null
   storage: StorageSettings
   capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
 }
@@ -65,6 +68,9 @@ async function sendWithProgress<T>(path: string, body: FormData, onProgress?: (f
   }
 }
 
+/** One video, one per activity in the footage, or both. */
+export type Split = 'one' | 'activities' | 'both'
+export interface MemeInfo { id: string; name: string; when: string; thumb: string }
 export type EditMode = 'auto' | VideoGuess['mode']
 
 export const api = {
@@ -103,7 +109,11 @@ export const api = {
   audioCheck: (timeline: Timeline) => req<AudioCheck>('POST', '/api/audio/check', { timeline }),
   captions: (timeline: Timeline) => req<Timeline>('POST', '/api/timeline/captions', { timeline }),
   prompt: (body: { prompt: string; timeline: Timeline; presetId?: string; selectedItemIds: string[]; playhead: number; regions?: Region[]; history?: { prompt: string; explanation: string[] }[] }) => req<{ jobId: string }>('POST', '/api/prompt', body),
-  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: EditMode; tightenSilence?: boolean; title?: string; cast?: string }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  autoEdit: (body: { assetIds?: string[]; presetId?: string; aspect?: Timeline['aspect']; captions?: boolean; maxDuration?: number | null; prompt?: string; mode?: EditMode; tightenSilence?: boolean; title?: string; cast?: string; split?: Split }) => req<{ jobId: string }>('POST', '/api/autoedit', body),
+  /** Another of the finished edits of this footage; the current one is kept as it is. */
+  openCut: (cutId: string, timeline: Timeline) => req<{ timeline: Timeline }>('POST', '/api/cuts/open', { cutId, timeline }),
+  memes: () => req<MemeInfo[]>('GET', '/api/memes'),
+  insertMeme: (body: { meme: string; timeline: Timeline; at: number; cutaway?: boolean; text?: string }) => req<{ timeline: Timeline }>('POST', '/api/memes/insert', body),
   approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
   setMemory: (change: { memory?: string[]; told?: string[] }) => req<Learnings>('PUT', '/api/learn/memory', change),
   recognize: () => req<Recognized>('GET', '/api/recognize'),

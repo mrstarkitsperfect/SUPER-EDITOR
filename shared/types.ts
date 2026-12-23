@@ -73,6 +73,8 @@ export interface MediaAsset {
   shrunk?: { fromBytes: number; toBytes: number; at: number };
   analysis?: Analysis;
   transcript?: Transcript;
+  /** A meme or reaction picture: dropped in for a joke, never treated as footage. */
+  meme?: boolean;
   /** What this clip is, worked out for story edits. */
   story?: ClipStory;
   createdAt: number;
@@ -202,6 +204,8 @@ export interface Learnings {
   memory: string[];
   /** Rules the user said out loud or typed ("always put names at the bottom"). Never rewritten by the editor. */
   told?: string[];
+  /** Words the user corrected ("Bri, not Bree"): fixed in every new transcript. */
+  spelling?: { from: string; to: string }[];
   examples: { at: number; kind: "reference" | "approved"; title: string; stats: Record<string, number | string>; prompts?: string[]; dna?: EditDNA }[];
   approvedCount: number;
 }
@@ -341,6 +345,9 @@ export interface ClipItem extends ItemBase {
   grade?: ColorGrade;
 }
 
+/** Dressed-up kinds of text; each line of the words has its own job. See textlook.ts. */
+export type TextLook = "name-tag" | "family" | "chapter" | "meme";
+
 export interface TextItem extends ItemBase {
   type: "text";
   text: string;
@@ -354,6 +361,7 @@ export interface TextItem extends ItemBase {
   counter?: { from: number; to: number; easing: "linear" | "exponential" | "ease-out" };
   /** "stacked" puts the words in small type above the big number (e.g. DAY / 44); "name" sets the lines under the first one smaller (name / role). */
   layout?: "inline" | "stacked" | "name";
+  look?: TextLook;
   /** A reminder for the maker ("family tagline goes here"): shown while editing, never in the finished video. */
   note?: boolean;
 }

@@ -21,11 +21,16 @@ export const DIRS = {
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
+export interface Cut { id: string; name: string; timeline: Timeline }
+
 export interface DB {
   media: MediaAsset[];
   presets: Preset[];
   multicams: MulticamGroup[];
   timeline: Timeline | null;
+  /** Several finished edits of the same footage (a long one, one per activity…). `cutId` is the one in `timeline`. */
+  cuts: Cut[];
+  cutId: string | null;
   accounts: SocialAccount[];
   posts: ScheduledPost[];
   learnings: Learnings;
@@ -33,7 +38,7 @@ export interface DB {
 }
 
 const DB_FILE = path.join(DATA_DIR, "db.json");
-const empty: DB = { media: [], presets: [], multicams: [], timeline: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 }, storage: { clearCacheAfterExport: true, linkByDefault: true } };
+const empty: DB = { media: [], presets: [], multicams: [], timeline: null, cuts: [], cutId: null, accounts: [], posts: [], learnings: { memory: [], examples: [], approvedCount: 0 }, storage: { clearCacheAfterExport: true, linkByDefault: true } };
 
 /** The project file, or its last good copy if the PC lost power while it was being written. */
 function load(): DB {
