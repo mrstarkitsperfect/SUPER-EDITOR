@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type {
   Job, Learnings, MediaAsset, MulticamGroup, Preset, ScheduledPost, SocialAccount, StorageSettings, Timeline,
 } from "../../shared/types.ts";
+import type { StoryOptions } from "./story.ts";
 
 export const DATA_DIR = path.resolve(process.env.STYLECUT_DATA ?? path.join(process.cwd(), "data"));
 export const DIRS = {
@@ -31,6 +32,8 @@ export interface DB {
   /** Several finished edits of the same footage (a long one, one per activity…). `cutId` is the one in `timeline`. */
   cuts: Cut[];
   cutId: string | null;
+  /** What the last story edit was asked for, so "make it 3 episodes instead" can build on it. */
+  lastStory?: { mode: string; options: StoryOptions };
   accounts: SocialAccount[];
   posts: ScheduledPost[];
   learnings: Learnings;

@@ -69,7 +69,7 @@ async function sendWithProgress<T>(path: string, body: FormData, onProgress?: (f
 }
 
 /** One video, one per activity in the footage, or both. */
-export type Split = 'one' | 'activities' | 'both'
+export type Split = 'one' | 'series' | 'activities' | 'both'
 export interface MemeInfo { id: string; name: string; when: string; thumb: string }
 export type EditMode = 'auto' | VideoGuess['mode']
 

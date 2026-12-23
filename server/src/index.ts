@@ -678,9 +678,19 @@ app.post("/api/prompt", wrap((req, res) => {
   if (book && whole && !selected.length && db.media.length) {
     const job = startJob("prompt", async (u) => {
       await settled(db.media, u);
-      const r = await makeStory(db.media.filter((m) => !m.builtIn), book, { brief: body.prompt, seconds: lengthIn(body.prompt), ...wordsIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : /\b(widescreen|horizontal|landscape|16:9)\b/i.test(body.prompt) ? "16:9" : undefined, memory: rules() }, ctx(), u);
-      return keepStory(r);
+      const o: StoryOptions = { brief: body.prompt, seconds: lengthIn(body.prompt), ...wordsIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : /\b(widescreen|horizontal|landscape|16:9)\b/i.test(body.prompt) ? "16:9" : undefined, memory: rules() };
+      return keepStory(await makeStory(db.media.filter((m) => !m.builtIn), book, o, ctx(), u), book.id, o);
     }, `${book.name} · ${body.prompt.slice(0, 40)}`);
+    res.json({ jobId: job.id });
+    return;
+  }
+  const again = !selected.length ? recount(body.prompt) : null, style = again && playbook(db.lastStory!.mode);
+  if (again && style) {
+    const job = startJob("prompt", async (u) => {
+      const mine = db.media.filter((m) => !m.builtIn);
+      await settled(mine, u);
+      return keepStory(await makeStory(mine, style, { ...again, memory: rules() }, ctx(), u), style.id, again);
+    }, `${style.name} · ${body.prompt.slice(0, 40)}`);
     res.json({ jobId: job.id });
     return;
   }
@@ -724,14 +734,47 @@ function lengthIn(text?: string): number | null {
   return m ? Number(m[1]) * ({ min: 60, sec: 1, hour: 3600 } as Record<string, number>)[m[2].toLowerCase()] : null;
 }
 
-/** "3 minutes or less", "one video for each activity", "do both": how many videos, and whether the length is a ceiling. */
-function wordsIn(text = ""): Pick<StoryOptions, "atMost" | "split"> {
-  const many = /\b(?:video|clip|episode|reel|short|edit)s?\s+(?:per|for (?:each|every)|by)\s+(?:activity|event|day|part|thing|round|game)|\b(?:split|separate|break|divide)\w*\b[^.]{0,40}\b(?:activit(?:y|ies)|episodes?|parts|videos|events)\b|\b(?:episodes|a series|mini[- ]?series|multiple videos|several videos)\b/i.test(text);
-  const both = many && /\bboth\b|\b(?:and|plus|also)\b[^.]{0,30}\b(?:one|a|full|whole|main|single) (?:\w+ ){0,3}(?:video|version|edit)\b[^.]{0,40}\b(?:everything|all|whole)\b/i.test(text);
-  return { ...(/\bor (?:less|under|shorter)\b|\b(?:under|at most|no (?:more|longer) than|max(?:imum)?|less than|within|up to)\b/i.test(text) ? { atMost: true } : {}), ...(many ? { split: both ? "both" : "activities" } : {}) };
+/** "3 minutes or less", "3 or 4 episodes", "one video for each activity", "do both": how many videos, and whether the length is a ceiling. */
+function wordsIn(said = ""): Pick<StoryOptions, "atMost" | "split" | "episodes"> {
+  // "8 episodes is too many, make it 4": the number they don't want isn't the number they want
+  const text = said.replace(/\b[a-z]+\b/gi, (w) => COUNT[w.toLowerCase()] ?? w).replace(/\b\d+ (?:episodes?|videos?|parts|clips|reels|shorts)?\s*(?:is|are|feels?|seems?)\s+(?:way |far |just )*(?:too (?:many|much)|a lot)\b/gi, "too many");
+  const ITEM = "(?:episodes?|eps|videos?|parts|reels|shorts|posts)";
+  const n = new RegExp(`(?<!\\b(?:made|filmed|shot|have|took|recorded|got) )\\b(\\d+)(?:\\s*(?:-|to|or)\\s*(\\d+))?\\s+(?:(?!min|sec|hour)\\w+ )?${ITEM}\\b(?!\\s+(?:per|for (?:each|every))\\b)`, "i").exec(text);
+  const count = n ? [Number(n[1]), Number(n[2] ?? n[1])].sort((a, b) => a - b) as [number, number] : undefined;
+  const each = /\b(?:video|clip|episode|reel|short|edit|1)s?\s+(?:per|for (?:each|every)(?: single)?|by)\s+(?:activity|event|day|part|thing|round|game)\b|\b(?:each|every)(?: single)? (?:activity|event|thing|game)\b[^.]{0,30}\b(?:own|separate|its) (?:own )?(?:video|episode|reel)\b/i.test(text);
+  const few = /\b(?:split|separate|break|divide)\w*\b[^.]{0,40}\b(?:activit(?:y|ies)|episodes?|parts|videos|events)\b|\b(?:episodes|a series|mini[- ]?series|multiple videos|several videos|(?:a few|a couple of|some) (?:\w+ )?(?:videos|reels|shorts))\b/i.test(text);
+  const one = /\b(?:just|only|as|into|make it|make) (?:1|a single) (?:\w+ )?(?:video|edit|reel)\b(?!\s+(?:per|for (?:each|every))\b)/i.test(text) || count?.[1] === 1;
+  const both = (each || few || !!count) && (/\bboth\b/i.test(text) || /\b(?:and|plus|also)\b[^.]{0,30}\b(?:1|a|full|whole|main|single) (?:\w+ ){0,3}(?:video|version|edit)\b[^.]{0,40}\b(?:everything|all|whole)\b/i.test(text));
+  const split: StoryOptions["split"] = both ? "both" : one ? "one" : count ? "series" : each ? "activities" : few ? "series" : undefined;
+  return {
+    ...(/\bor (?:less|under|shorter)\b|\b(?:under|at most|no (?:more|longer) than|max(?:imum)?|less than|within|up to)\b/i.test(text) ? { atMost: true } : {}),
+    ...(split ? { split } : {}), ...(count && count[1] > 1 ? { episodes: [Math.max(1, Math.min(count[0], 30)), Math.min(count[1], 30)] as [number, number] } : {}),
+  };
+}
+/**
+ * "8 is too many, make it 3 or 4", "one for every activity instead": the finished series again, with another number.
+ * What was asked for the first time still counts, and so does anything else in the new sentence.
+ */
+function recount(prompt: string): StoryOptions | null {
+  const last = db.lastStory;
+  if (!last || !/\b(?:episodes?|eps|series|videos?|parts|reels|activity)\b/i.test(prompt) || !/\b(?:make|do|want|cut|give|need|instead|combine|merge|fewer|less|more|too (?:many|much)|split|turn|put|just|only)\b/i.test(prompt)) return null;
+  const w = wordsIn(prompt), now = Math.max(1, db.cuts.length);
+  const open = !w.split || (w.split === "series" && !w.episodes);
+  const drop = /\b(?:don'?t|do not) (?:need|want)\b[^.]{0,40}\b(?:episode|video)\b|\b(?:drop|lose|skip) (?:the )?[\w ]{0,20}\b(?:episode|video)\b/i.test(prompt);
+  const fold = /\b(?:put|move|work|fold|add|merge)\b[^.]{0,50}\b(?:in|into|to|with|of) (?:the )?(?:last|first|second|third|fourth|next|other|previous) (?:episode|video|part|1)\b/i.test(prompt);
+  // "make it 3", "she wants like 3 or 4": the number without the word
+  const bare = /\b(?:make it|make|do|wants?|like|to|just|only|need|maybe) (\d+)(?:\s*(?:-|to|or)\s*(\d+))?\b(?!\s*(?:min|sec|hour|%|x\b|times|episode|video))/i.exec(prompt.replace(/\b[a-z]+\b/gi, (x) => COUNT[x.toLowerCase()] ?? x));
+  if (open && bare && Number(bare[1]) <= 30) { const a = Number(bare[1]), b = Number(bare[2] ?? a); w.split = b > 1 ? "series" : "one"; if (b > 1) w.episodes = [Math.min(a, b), Math.max(a, b)]; }
+  else if (open && now > 1 && (drop || fold)) { const n = now - (drop ? 1 : 0); w.split = "series"; w.episodes = [n, n]; }
+  else if (open && now > 1 && /\b(?:fewer|less|combine|merge|too (?:many|much))\b/i.test(prompt)) { w.split = "series"; w.episodes = [Math.max(1, Math.min(3, now - 2)), Math.max(2, Math.min(4, now - 1))]; }
+  else if (open && now > 1 && /\bmore (?:episodes?|eps|videos?|parts|reels)\b/i.test(prompt)) { w.split = "series"; w.episodes = [now + 1, now + 3]; }
+  if (!w.split) return null;
+  const { episodes: _, ...before } = last.options;
+  return { ...before, ...w, ...(lengthIn(prompt) ? { seconds: lengthIn(prompt) } : {}), brief: `${before.brief ? before.brief + "\n" : ""}Asked for after seeing the first cut (this wins): ${prompt}` };
 }
 /** A finished story goes on the timeline; a series is kept side by side. */
-function keepStory(r: StoryResult): StoryResult {
+function keepStory(r: StoryResult, mode: string, options: StoryOptions): StoryResult {
+  db.lastStory = { mode, options: { ...options, memory: undefined } };
   setCuts(r.cuts, r.timeline);
   return { ...r, cuts: undefined };
 }
@@ -770,7 +813,7 @@ app.get("/api/recognize", wrap(async (_req, res) => {
  * then applies a saved style or a clean default, optional captions, format and length cap.
  */
 app.post("/api/autoedit", wrap((req, res) => {
-  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | VideoGuess["mode"]; tightenSilence?: boolean; title?: string; cast?: string; split?: StoryOptions["split"] };
+  const body = req.body as { assetIds?: string[]; presetId?: string; aspect?: Aspect; captions?: boolean; maxDuration?: number | null; prompt?: string; history?: { prompt: string; explanation: string[] }[]; mode?: "auto" | VideoGuess["mode"]; tightenSilence?: boolean; title?: string; cast?: string; split?: StoryOptions["split"]; episodes?: [number, number] };
   const preset = body.presetId ? db.presets.find((p) => p.id === body.presetId) : undefined;
   if (body.presetId && !preset) throw new Error("That style no longer exists");
   const wanted = body.assetIds?.length ? new Set(body.assetIds) : new Set(db.media.filter((m) => !m.builtIn).map((m) => m.id)); // songs and memes the editor fetched are not footage
@@ -780,9 +823,10 @@ app.post("/api/autoedit", wrap((req, res) => {
   const assets = db.media.filter((m) => wanted.has(m.id));
   const story = async (style: Playbook, u: (p: number, m: string) => void, why?: string) => {
     await settled(assets, u);
-    const r = await makeStory(assets, style, { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) && !wordsIn(body.prompt).atMost ? null : lengthIn(body.prompt)), ...wordsIn(body.prompt), ...(body.split ? { split: body.split } : {}), aspect: body.aspect, captions: body.captions, memory: rules() }, ctx(), u);
+    const o: StoryOptions = { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) && !wordsIn(body.prompt).atMost ? null : lengthIn(body.prompt)), ...wordsIn(body.prompt), ...(body.split ? { split: body.split, episodes: body.split === "series" ? wordsIn(body.prompt).episodes : undefined } : {}), aspect: body.aspect, captions: body.captions, memory: rules() };
+    const r = await makeStory(assets, style, o, ctx(), u);
     if (why) r.explanation.unshift(why);
-    return keepStory(r);
+    return keepStory(r, style.id, o);
   };
   if (book) {
     const job = startJob("autoedit", (u) => story(book, u), `Auto edit · ${book.name}`);

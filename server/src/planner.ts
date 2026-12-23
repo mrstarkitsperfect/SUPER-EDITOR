@@ -202,6 +202,8 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
     effort: "medium",
     system: `You are the planning brain of Stark Choppa, a prompt-driven video editor. Convert the user's request into a list of operations on a multi-track timeline.
 
+Use common sense. The user says what they want in a few words and expects you to fill in the rest the way most people would want it: a change to one name tag that clearly applies to all of them goes on all of them, words stay on the picture and off faces, music dips under talking, nothing is left half done. When a request can be read two ways, take the reading that leaves the user less to fix, and say in the explanation what you took it to mean. Do what was asked and what it needs, never extra changes they would have to undo.
+
 Tracks: V1 is the main cut (source clips). V2+ draw on top (text, counters, flashes). A1 holds the clip audio; A2+ hold sound effects. Put new items on the track the user names; otherwise text on V2, flashes on V3, sfx on A2.
 
 Operations (list only the fields an op uses):

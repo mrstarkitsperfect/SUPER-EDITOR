@@ -43,10 +43,12 @@ const LENGTHS: { label: string; value: number | null }[] = [
 const STORY_LENGTHS: { label: string; value: number | null }[] = [
   { label: 'Best fit', value: null }, { label: '60s or less', value: 60 }, { label: '3 min or less', value: 180 }, { label: '5 min', value: 300 }, { label: '10 min', value: 600 }, { label: '20 min', value: 1200 }, { label: '30 min', value: 1800 }, { label: '45 min', value: 2700 },
 ]
-const SPLITS: { id: Split; label: string; hint: string }[] = [
+const SPLITS: { id: Split | null; label: string; hint: string }[] = [
+  { id: null, label: 'Best fit', hint: 'Footage filmed upright becomes a few short episodes for social media, or one short video when there is little of it. Wide footage becomes one video' },
   { id: 'one', label: 'One video', hint: 'Everything in one video, a section for each thing you did' },
-  { id: 'activities', label: 'One per activity', hint: 'A short video for each thing you did, 3 minutes or less unless you pick another length' },
-  { id: 'both', label: 'Both', hint: 'The one with everything, and one for each activity. Switch between them at the top' },
+  { id: 'series', label: 'Short series', hint: 'Usually 3 or 4 episodes, 3 minutes or less each, with small moments folded into bigger ones. Write a number in the story if you want another' },
+  { id: 'activities', label: 'One per activity', hint: 'A separate video for every single thing you did. Can be a lot of videos' },
+  { id: 'both', label: 'Both', hint: 'The one with everything, and a short series. Switch between them at the top' },
 ]
 const STORIES: { id: EditMode; label: string; what: string; notes: string }[] = [
   { id: 'reality', label: 'Reality show', what: 'Finds the confessionals, builds scenes in the order they happened, and cuts to what people said about each moment. Families or people first, title, name tags, day and place cards, music under talking.', notes: 'What happened, who fell out with who, the funny parts. Example: "Girls trip to a lake house. Bri fell in the water, somebody ate Maya\'s cake. Funny, a little messy."' },
@@ -173,7 +175,7 @@ export function AutoEdit({ media, multicams, presets, busy, transcriptionOn, mod
 
       {story && <div className="ae-row">
         <span className="ae-label">Videos</span>
-        <div className="seg small">{SPLITS.map((s) => <button key={s.id} className={(split ?? 'one') === s.id ? 'on' : ''} onClick={() => setSplit(s.id)} title={s.hint}>{s.label}</button>)}</div>
+        <div className="seg small">{SPLITS.map((s) => <button key={s.label} className={split === s.id ? 'on' : ''} onClick={() => setSplit(s.id)} title={s.hint}>{s.label}</button>)}</div>
       </div>}
 
       <label className="ae-row check">
