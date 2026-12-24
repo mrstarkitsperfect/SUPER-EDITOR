@@ -4,14 +4,33 @@ import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import { DIRS } from "./store.ts";
+import { findLocal, askLocal, localModel, localProblem } from "./localai.ts";
+import { DIRS, db, save } from "./store.ts";
 
 export const MODEL = process.env.STYLECUT_MODEL ?? "claude-opus-5-5";
 
 let client: Anthropic | null = null;
 
+const hasKey = () => !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+
+// ---------- free or paid ----------
+
+export type AIMode = "free" | "claude";
+/** Free unless someone picked Claude. A key alone never spends anything, and a free AI that is missing never turns into a paid one. */
+export const aiMode = (): AIMode => db.ai ?? (process.env.STYLECUT_AI?.trim().toLowerCase() === "claude" ? "claude" : "free");
+/** The AI in use runs on this computer: smaller questions, more of them. */
+export const isLocal = () => aiMode() === "free";
 export function aiEnabled() {
-  return !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+  return isLocal() ? !!localModel() : hasKey();
+}
+/** For messages: who is doing the work. */
+export const aiName = () => (isLocal() ? "The free AI" : "Claude");
+export const aiInfo = () => ({ mode: aiMode(), model: isLocal() ? localModel() : MODEL, hasKey: hasKey(), problem: isLocal() ? localProblem() : hasKey() ? null : "Claude needs an API key: put ANTHROPIC_API_KEY in server/.env and restart the server." });
+export async function setAI(mode: AIMode) {
+  if (mode === "claude" && !hasKey()) throw new Error("There is no Claude key in server/.env, so there is nothing to switch to.");
+  db.ai = mode; save();
+  if (mode === "free") await findLocal();
+  return aiInfo();
 }
 
 function getClient() {
@@ -57,19 +76,21 @@ export function forgetAnswers() {
   for (const f of fs.readdirSync(DIRS.answers)) fs.rmSync(path.join(DIRS.answers, f), { force: true });
 }
 
-/**
- * One Claude call that must return JSON matching `schema`.
- * Uses structured outputs plus the server-side refusal fallback.
- */
+/** One question that must be answered with JSON matching `schema`, by whichever AI is in use. */
 export async function askStructured<S extends z.ZodType>(
   schema: S,
   opts: { system: string; content: Anthropic.Beta.BetaContentBlockParam[] | string; effort?: "low" | "medium" | "high"; maxTokens?: number; /** Keep the answer on disk, so a job that stops halfway doesn't pay for it twice. */ keep?: boolean },
 ): Promise<z.infer<S>> {
-  const file = opts.keep ? answerFile([MODEL, opts.effort, opts.system, opts.content, z.toJSONSchema(schema)]) : null;
+  const file = opts.keep ? answerFile([isLocal() ? localModel() : MODEL, opts.effort, opts.system, opts.content, z.toJSONSchema(schema)]) : null;
   if (file && fs.existsSync(file)) {
     try { return schema.parse(JSON.parse(fs.readFileSync(file, "utf8"))); } catch { fs.rmSync(file, { force: true }); }
   }
-  // streamed: a long plan can take minutes, and a plain request that long gets cut off
+  if (isLocal()) {
+    const out = await askLocal(schema, { system: opts.system, content: opts.content, think: (opts.effort ?? "medium") !== "low", maxTokens: opts.maxTokens });
+    if (file) fs.writeFileSync(file, JSON.stringify(out));
+    return out;
+  }
+  // structured outputs, plus another model when this one declines. Streamed: a long plan can take minutes, and a plain request that long gets cut off
   const res = await getClient().beta.messages.stream({
     model: MODEL,
     max_tokens: opts.maxTokens ?? 16000,

@@ -55,7 +55,7 @@ const STORIES: { id: EditMode; label: string; what: string; notes: string }[] = 
   { id: 'documentary', label: 'Documentary', what: 'Interviews carry the story, footage plays over them, slower and calmer.', notes: 'What it is about and what the viewer should come away with.' },
   { id: 'vlog', label: 'Travel vlog', what: 'Place by place, short shots, someone talking to camera leads the way.', notes: 'Where you went and the best moments.' },
   { id: 'recap', label: 'Event recap', what: 'The feeling of a day in a few minutes: the best pictures in order, carried by music, with a real voice now and then.', notes: 'What the event was and who matters most.' },
-  { id: 'scripted', label: 'Skit / film', what: 'Takes and angles of written scenes: picks the best take of each line and puts the scenes in story order. Works best with your Claude key set.', notes: 'The story or the script, scene by scene.' },
+  { id: 'scripted', label: 'Skit / film', what: 'Takes and angles of written scenes: picks the best take of each line and puts the scenes in story order.', notes: 'The story or the script, scene by scene.' },
 ]
 
 /** One-click edit: pick a style, a format and a length, and the whole timeline is built for you. */

@@ -1,7 +1,7 @@
 // Auto clips: find the best short moments in a long video.
 import { z } from "zod";
 import type { ClipSuggestion, MediaAsset } from "../../shared/types.ts";
-import { aiEnabled, askStructured } from "./ai.ts";
+import { aiEnabled, askStructured, isLocal } from "./ai.ts";
 import { id } from "./store.ts";
 
 interface Opts { minLen: number; maxLen: number; count: number; prompt?: string }
@@ -73,12 +73,21 @@ export async function findClips(asset: MediaAsset, o: Opts): Promise<{ clips: Cl
   }
   if (cur.length) lines.push(`[${curStart.toFixed(1)}] ${cur.join(" ")}`);
   try {
-    const r = await askStructured(AIClips, {
+    // the free AI reads a long recording in pieces of about twenty minutes, and the best of all pieces win
+    const parts: string[][] = [[]];
+    for (const l of lines) {
+      if (isLocal() && parts[parts.length - 1].reduce((n, x) => n + x.length, 0) > 22_000) parts.push([]);
+      parts[parts.length - 1].push(l);
+    }
+    const each = parts.length > 1 ? Math.min(o.count, Math.max(2, Math.ceil((o.count * 1.5) / parts.length))) : o.count;
+    const found: z.infer<typeof AIClips>["clips"] = [];
+    for (const part of parts) found.push(...(await askStructured(AIClips, {
       effort: "medium",
-      system: `You are a short-form video producer. From a long video's transcript, pick the ${o.count} best standalone clips for TikTok, Reels and Shorts. Each clip must be ${o.minLen}-${o.maxLen} seconds, start on a strong hook (not mid-sentence) and end after a payoff. Clips must not overlap. Use the timestamps given.`,
-      content: `${o.prompt ? `Creator's goal: ${o.prompt}\n\n` : ""}Energy-based candidate windows (start-end, score): ${base.map((b) => `${b.start.toFixed(0)}-${b.end.toFixed(0)} (${b.score})`).join(", ")}\n\nTranscript:\n${lines.join("\n")}`,
-    });
-    const clips = r.clips
+      system: `You are a short-form video producer. From a long video's transcript, pick the ${each} best standalone clips for TikTok, Reels and Shorts. Each clip must be ${o.minLen}-${o.maxLen} seconds, start on a strong hook (not mid-sentence) and end after a payoff. Clips must not overlap. Use the timestamps given.`,
+      content: `${o.prompt ? `Creator's goal: ${o.prompt}\n\n` : ""}Energy-based candidate windows (start-end, score): ${base.map((b) => `${b.start.toFixed(0)}-${b.end.toFixed(0)} (${b.score})`).join(", ")}\n\nTranscript:\n${part.join("\n")}`,
+    })).clips);
+    if (parts.length > 1) found.sort((a, b) => b.score - a.score);
+    const clips = found
       .filter((c) => c.end > c.start)
       .map((c) => ({ id: id("clip"), assetId: asset.id, start: Math.max(0, c.start), end: Math.min(asset.duration, c.end), score: Math.round(c.score), title: c.title, reason: c.reason }));
     return { clips: clips.slice(0, o.count), usedAI: true };

@@ -88,7 +88,7 @@ export function StylePanel({ presets, aiOn, copiedId, incoming, onApply, onCopy,
         <button className="small ghost" onClick={() => fileRef.current?.click()} disabled={!!busy}>or choose a file…</button>
         <input ref={fileRef} type="file" accept="video/*,.mov,.mkv" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void learn({ file: f }); e.target.value = '' }} />
         {busy && <div className="ref-busy"><span className="spinner" />{busy}</div>}
-        {!aiOn && !busy && <p className="hint">Without the Claude key, styles are measured (cut pace, pauses, zooms, color, format) but not described.</p>}
+        {!aiOn && !busy && <p className="hint">Without an AI, styles are measured (cut pace, pauses, zooms, color, format) but not described.</p>}
       </div>
 
       {fresh && (

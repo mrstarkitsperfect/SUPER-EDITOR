@@ -84,6 +84,9 @@ h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: v
 .top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .status-dot { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; }
 .status-dot::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #5a606e; }
+
+.ai-pick { font: inherit; color: inherit; background: transparent; border: 0; padding: 2px 0; cursor: pointer; }
+.ai-pick option { background: #16181d; color: #e8eaf0; }
 .status-dot.on { color: var(--text); }
 .status-dot.on::before { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 

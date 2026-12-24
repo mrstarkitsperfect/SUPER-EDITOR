@@ -2,8 +2,9 @@
 import { z } from "zod";
 import type {
   Aspect, AudioSettings, EditResult, PlanParams, Position, Preset, Region, TextAnim, Timeline, TimelineItem,
+  MediaAsset,
 } from "../../shared/types.ts";
-import { aiEnabled, askStructured } from "./ai.ts";
+import { aiEnabled, askStructured, isLocal } from "./ai.ts";
 import {
   applyStyle, buildCaptionCues, ensureTrack, mainTrack, profileToParams, timelineDuration, timelineWords,
   type Ctx, DEFAULT_COLOR,
@@ -144,6 +145,11 @@ export interface PromptInput {
 export async function runPrompt(input: PromptInput, ctx: Ctx): Promise<EditResult> {
   const tl = structuredClone(input.timeline);
   if (aiEnabled()) {
+    // short, plain requests ("mute this", "make the second clip slower") don't need the free AI: the built-in parser is exact and instant
+    if (isLocal() && !input.presetId && input.prompt.split(/\s+/).length <= 14) {
+      const done = structuredClone(tl), told = await spokenEdit(input, done, ctx).catch(() => null);
+      if (told) { if (done.captions.style !== "none") buildCaptionCues(done, ctx); return { timeline: done, explanation: told, usedAI: false }; }
+    }
     try {
       const plan = await planWithClaude(input, tl, ctx);
       const notes = await applyOps(tl, plan.ops.map(readOp), input, ctx);
@@ -188,7 +194,10 @@ async function planWithClaude(input: PromptInput, tl: Timeline, ctx: Ctx) {
       .map((g) => ({ name: g.name, mainAudio: g.mainAudio ?? "follows camera", angles: g.angles.map((a, i) => ({ index: i, label: a.label, audioOnly: ctx.media.find((m) => m.id === a.assetId)?.hasVideo === false })) })),
   };
   // what could be put in: every file, with what is known about it
-  const footage = ctx.media.filter((m) => !m.builtIn && !isMeme(m)).slice(0, 400).map((m) => ({
+  // the free AI reads less at once: the clips that share words with the request come first, then as many as fit
+  const asked = new Set(input.prompt.toLowerCase().match(/[\p{L}\d]{4,}/gu) ?? []), near = (m: MediaAsset) => `${m.name} ${m.story?.summary ?? ""} ${m.story?.people.join(" ") ?? ""}`.toLowerCase().split(/[^\p{L}\d]+/u).filter((w) => asked.has(w)).length;
+  const files = ctx.media.filter((m) => !m.builtIn && !isMeme(m));
+  const footage = (isLocal() ? [...files].sort((a, b) => near(b) - near(a)).slice(0, 60) : files.slice(0, 400)).map((m) => ({
     id: m.id, name: m.name, seconds: Math.round(m.duration * 10) / 10, kind: m.photo ? "photo" : m.hasVideo === false ? "sound" : m.story?.kind ?? "video",
     ...(m.story ? { shows: m.story.summary.slice(0, 140), people: m.story.people, moments: m.story.moments.slice(0, 3) } : {}),
   }));

@@ -50,7 +50,7 @@ export function ClipsPage({ media, aiOn, onOpen, notify }: Props) {
     <div className="page clips">
       <section className="card">
         <h2>Auto clips</h2>
-        <p className="muted">Find the strongest moments in a long video and turn them into shorts. {aiOn ? 'With a transcript, Claude picks clips that open on a hook and end on a payoff.' : 'Scored by audio energy, speech density and visual change.'}</p>
+        <p className="muted">Find the strongest moments in a long video and turn them into shorts. {aiOn ? 'With a transcript, the AI picks clips that open on a hook and end on a payoff.' : 'Scored by audio energy, speech density and visual change.'}</p>
         <div className="three">
           <label className="field"><span>Source video</span>
             <select value={assetId} onChange={(e) => setAssetId(e.target.value)}>

@@ -40,6 +40,8 @@ export interface DB {
   posts: ScheduledPost[];
   learnings: Learnings;
   storage: StorageSettings;
+  /** Which AI does the thinking. Left out: the free one. */
+  ai?: "free" | "claude";
 }
 
 const DB_FILE = path.join(DATA_DIR, "db.json");

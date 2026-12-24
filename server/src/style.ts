@@ -178,7 +178,7 @@ function measuredBreakdown(a: Analysis, base: StyleProfile, hits: number[], stud
       ...(hits.length > 3 ? [`${hits.length} sound hits`] : []),
     ],
     recipe: [],
-    why: "Measured frame by frame: every cut, whether it changed the shot, stayed on the same framing or zoomed, and how it sits against the words and beats. Add a Claude key for a written shot-by-shot study.",
+    why: "Measured frame by frame: every cut, whether it changed the shot, stayed on the same framing or zoomed, and how it sits against the words and beats. Turn on an AI for a written shot-by-shot study.",
   };
 }
 

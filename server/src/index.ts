@@ -5,7 +5,7 @@ import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
 import type { Aspect, ColorGrade, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline, Recognized, VideoGuess } from "../../shared/types.ts";
-import { aiEnabled } from "./ai.ts";
+import { aiEnabled, aiInfo, aiName, setAI } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
 import { handEdit } from "./handedits.ts";
@@ -89,9 +89,11 @@ app.get("/api/state", (_req, res) => {
     media: db.media, presets: db.presets, multicams: db.multicams, timeline: db.timeline,
     accounts: db.accounts, posts: db.posts, sfx: sfxLib, learnings: learnings(), storage: db.storage,
     cuts: db.cuts.map((c) => ({ id: c.id, name: c.name, seconds: timelineDuration(c.id === db.cutId && db.timeline ? db.timeline : c.timeline) })), cutId: db.cutId,
-    capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
+    capabilities: { ai: aiEnabled(), aiInfo: aiInfo(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
   });
 });
+/** Free or Claude: only a person switches to the one that costs money. */
+app.post("/api/ai", wrap(async (req, res) => { res.json(await setAI(req.body?.mode === "claude" ? "claude" : "free")); }));
 app.get("/api/jobs", (_req, res) => { res.json(listJobs()); });
 app.get("/api/jobs/:id", (req, res) => {
   const j = getJob(req.params.id);
@@ -700,7 +702,7 @@ app.post("/api/prompt", wrap((req, res) => {
       u(0.05, "Looking at the frame");
       frame = await frameAt(tl, selected, body.playhead ?? 0).catch(() => undefined);
     }
-    u(0.1, aiEnabled() ? "Claude is planning the edit" : "Applying rules");
+    u(0.1, aiEnabled() ? `${aiName()} is planning the edit` : "Applying rules");
     const result = await runPrompt(
       { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame, memory: rules() },
       ctx(),
@@ -885,7 +887,7 @@ app.post("/api/autoedit", wrap((req, res) => {
         const p = proposeBounds(it, ctx());
         let b: { start: number; end: number; reason?: string } = { start: p.start, end: p.end };
         if (aiEnabled()) {
-          u(0.3, "Claude is checking where the show starts and ends");
+          u(0.3, `${aiName()} is checking where the show starts and ends`);
           try { b = (await confirmBoundsWithAI(it, p, ctx())) ?? b; } catch (e) { console.warn("podcast trim check:", (e as Error).message); }
         }
         bounds.set(it.id, b);
@@ -901,7 +903,7 @@ app.post("/api/autoedit", wrap((req, res) => {
     const recipe = (preset?.breakdown?.recipe ?? []).filter((r) => adds.test(r));
     const extras = [body.prompt?.trim() ?? "", ...recipe].filter(Boolean).join(". Also: ");
     if (extras) {
-      u(0.6, aiEnabled() ? "Claude is adding text, sounds and effects" : "Adding text, sounds and effects");
+      u(0.6, aiEnabled() ? `${aiName()} is adding text, sounds and effects` : "Adding text, sounds and effects");
       const extra = await runPrompt({ prompt: extras, timeline: tl, presets: [], selectedItemIds: [], playhead: 0, history: body.history ?? [], memory: rules() }, ctx());
       result = { timeline: extra.timeline, explanation: [...explanation, ...extra.explanation], usedAI: extra.usedAI };
     }
@@ -1072,7 +1074,7 @@ void (async () => {
 })();
 const PORT = Number(process.env.PORT ?? 8787);
 const server = app.listen(PORT, () => {
-  console.log(`Stark Choppa server on http://localhost:${PORT}  (AI: ${aiEnabled() ? "on" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
+  console.log(`Stark Choppa server on http://localhost:${PORT}  (AI: ${aiInfo().mode === "free" ? "free, on this computer" : aiEnabled() ? "Claude, paid" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
 });
 // Node cuts off requests after 5 minutes by default, which kills big uploads partway through.
 server.requestTimeout = 0;

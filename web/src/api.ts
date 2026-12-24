@@ -17,8 +17,10 @@ export interface AppState {
   cuts: { id: string; name: string; seconds: number }[]
   cutId: string | null
   storage: StorageSettings
-  capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
+  capabilities: { ai: boolean; aiInfo: AIInfo; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
 }
+
+export interface AIInfo { mode: 'free' | 'claude'; model: string | null; hasKey: boolean; /** Why it can't be used right now, and what to do. */ problem: string | null }
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method }
@@ -114,6 +116,7 @@ export const api = {
   openCut: (cutId: string, timeline: Timeline) => req<{ timeline: Timeline }>('POST', '/api/cuts/open', { cutId, timeline }),
   memes: () => req<MemeInfo[]>('GET', '/api/memes'),
   insertMeme: (body: { meme: string; timeline: Timeline; at: number; cutaway?: boolean; text?: string }) => req<{ timeline: Timeline }>('POST', '/api/memes/insert', body),
+  setAI: (mode: AIInfo['mode']) => req<AIInfo>('POST', '/api/ai', { mode }),
   approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
   setMemory: (change: { memory?: string[]; told?: string[] }) => req<Learnings>('PUT', '/api/learn/memory', change),
   recognize: () => req<Recognized>('GET', '/api/recognize'),
