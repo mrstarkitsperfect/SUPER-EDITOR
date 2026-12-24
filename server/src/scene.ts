@@ -116,7 +116,19 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
     const mine = new Set(mainTrack(tl).items.flatMap((i) => (i.type === "clip" && i.assetId && i.start < to && i.start + i.duration > from ? [i.assetId] : [])));
     const names = new Set(ctx.media.flatMap((m) => m.story?.people ?? []).flatMap((n) => n.toLowerCase().split(/\s+/)));
     const q: Ask = { lines, seconds, shown: footage(ctx, mine, words.map((w) => w.text)), wish: ask.wish, photos: true };
-    const think = async (o: Ask): Promise<Idea> => {
+    // photos are fetched first: a moment that was nothing but a photo nobody has goes, and the ones around it last longer
+    const photos = async (i: Idea): Promise<Idea> => {
+      for (const b of [...i.beats]) {
+        if (!b.photo || b.photo.file) continue;
+        const p = await photoOf(b.photo.about, tall, names), k = i.beats.indexOf(b); if (p) { b.photo = { ...b.photo, ...p }; continue; }
+        delete b.photo;
+        if (b.act === "none" && b.thing === "none" && !b.words && i.beats.length > 2) { i.beats.splice(k, 1); if (k) i.beats[k - 1].end = b.end; else i.beats[0].start = 0; continue; }
+        const near = [i.beats[k - 1], i.beats[k + 1]].map((x) => x?.color); b.world = i.beats[k - 1]?.world === "color" && b.act !== "none" ? "dark" : "color"; b.color = i.hand.palette.find((c) => !near.includes(c)) ?? i.accent;
+      }
+      return i;
+    };
+    const think = async (o: Ask): Promise<Idea> => photos(await dream(o));
+    const dream = async (o: Ask): Promise<Idea> => {
       if (!aiEnabled()) return plainIdea(o);
       try { const r = await haveIdea(o); if (r.beats.length >= Math.min(3, lines.length)) return r; } catch (e) { console.warn("idea:", (e as Error).message); }
       return plainIdea(o);
@@ -127,7 +139,6 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
     const jobFor = async (beats: StageBeat[]): Promise<DesignJob> => {
       const clips: DesignJob["clips"] = {}, things: DesignJob["things"] = {};
       for (const [k, b] of beats.entries()) {
-        if (b.photo && !b.photo.file) { const p = await photoOf(b.photo.about, tall, names); if (p) b.photo = { ...b.photo, ...p }; else { delete b.photo; b.world = "color"; b.color = idea.hand.palette[k % idea.hand.palette.length]; } }
         const a = b.clip && ctx.media.find((m) => m.id === b.clip!.assetId);
         // the light copy is already in normal colour and quick to read
         if (a) clips[k] = a.preview ? { file: fileFromUrl(a.preview), at: b.clip!.at } : { file: assetPath(a), at: b.clip!.at, ...(a.hdr ? { filter: HDR_TO_SDR(a.hdr) } : {}) };
