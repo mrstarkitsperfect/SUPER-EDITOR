@@ -9,7 +9,7 @@ import type { StageBeat, StageHand } from "../../shared/types.ts";
 import { drawStage, type Box } from "./stage.ts";
 
 export interface DesignJob {
-  input: string; output: string; ffmpeg: string; fonts: string; model: string | null;
+  input: string; output: string; ffmpeg: string; fonts: string; model: string | null; /** Several people: the whole picture is the actor, nobody is cut out. */ crowd?: boolean;
   W: number; H: number; fps: number; fpsExpr: string; seconds: number;
   accent: string; hand: StageHand; beats: StageBeat[];
   /** For beats that show other footage: the file, where to start, and filters that make it look right. */
@@ -31,7 +31,7 @@ for (const [f, name] of Object.entries(fonts)) GlobalFonts.registerFromPath(path
 const even32 = (v: number) => Math.max(32, Math.round(v / 32) * 32);
 const mw = W < H ? 288 : even32((288 * W) / H), mh = W < H ? even32((288 * H) / W) : 288;
 async function openModel(): Promise<ort.InferenceSession | null> {
-  if (!job.model) return null;
+  if (!job.model || job.crowd) return null;
   // the graphics card when there is one (Windows: any brand), else the processor
   const ways = process.platform === "win32" ? [["dml", "cpu"], ["cpu"]] : process.platform === "darwin" ? [["coreml", "cpu"], ["cpu"]] : [["cpu"]];
   for (const executionProviders of ways) {
@@ -139,7 +139,7 @@ async function draw(s: Step) {
     let who: Canvas | null = null;
     if (s.mask) { who = whoC; cutOut(srcC, s.mask, who); }
     ox.reset(); ox.save();
-    drawStage({ x: ox, W, H, t, src: srcC, who, box: who ? box : null, accent: job.accent, hand: job.hand, beats: job.beats, place: (k) => photos.get(k) ?? places.get(k)?.c ?? null, thing: (e) => things.get(e) ?? null });
+    drawStage({ crowd: job.crowd, x: ox, W, H, t, src: srcC, who, box: who ? box : null, accent: job.accent, hand: job.hand, beats: job.beats, place: (k) => photos.get(k) ?? places.get(k)?.c ?? null, thing: (e) => things.get(e) ?? null });
     ox.restore();
     if (stills) fs.writeFileSync(`${job.output}-${stills.indexOf(i)}.jpg`, out.toBuffer("image/jpeg", 88));
     if (enc) { const d = Buffer.from(out.data()); if (!enc.stdin!.write(d)) await new Promise((ok) => enc.stdin!.once("drain", ok)); }

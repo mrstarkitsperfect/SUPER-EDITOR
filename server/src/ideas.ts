@@ -17,7 +17,7 @@ export interface Shown { asset: MediaAsset; at: number; what: string }
 
 const plain = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}$%.' ]/gu, " ").replace(/\.(?!\d)/g, " ").replace(/\s+/g, " ").trim();
 const stem = (w: string) => w.replace(/'s$|[^\p{L}\p{N}]/gu, "").replace(/(?:ing|ies|es|ed|s|y)$/, "");
-const DULL = new Set("a an the and or but so if of to in on at by for with from as is are was were be been am do does did have has had i you he she it we they me him her us them my your his its our their this that these those there here what who when where why how not no yes just like really very then than too also can could would will shall should may might must about into out up down over all any some more most much many one gonna wanna got get go going went come came know think thing things say said says well okay ok oh um uh right now because every time only even still back off own same such let lets make made ive im its id ill youre youve theyre theyve were weve hes shes thats theres heres yall every probably kind sort bit lot".split(" "));
+const DULL = new Set("a an the and or but so if of to in on at by for with from as is are was were be been am do does did have has had i you he she it we they me him her us them my your his its our their this that these those there here what who when where why how not no yes just like really very then than too also can could would will shall should may might must about into out up down over all any some more most much many one gonna wanna got get go going went come came know think thing things say said says well okay ok oh um uh right now because every time only even still back off own same such let lets make made ive im its id ill youre youve theyre theyve were weve hes shes thats theres heres yall took take takes taking first last gave give put puts tell told sure hey doing trying try yeah huh guys actually basically every probably kind sort bit lot".split(" "));
 const telling = (w: string) => { const p = plain(w).replace(/['.]/g, ""); return p.length > 2 && !DULL.has(p); };
 
 // ---------- objects ----------
@@ -82,6 +82,8 @@ function keyWords(line: Line, on: string, asked: string): string {
   }
   return ws.slice(a, b + 1).map((w) => w.text).join(" ").replace(/[“”"*#_]/g, "").replace(/[.,;:]+$/, "");
 }
+/** Things nobody should get a gag over. */
+const HEAVY = /\b(?:died|dies|dying|dead|death|passed away|funeral|grave|cancer|tumou?r|diabet\w*|amputat\w*|stroke|heart attack|hospital|surgery|miscarr\w*|abus\w*|suicid\w*|overdos\w*|depress\w*|divorced?|grie[fv]\w*|crying|cried|murder\w*|killed|shot|assault\w*)\b/i;
 /** What a line does to the person who says it, when it says so itself. */
 const CUES: [RegExp, StageAct[]][] = [
   [/\b(?:never|nothing|nobody|gone|fake|no way|didn't|not real|deleted?|cancel(?:led)?|erased?)\b/i, ["vanish", "delete", "slices"]],
@@ -185,7 +187,7 @@ const past = (): Past[] => { try { return JSON.parse(fs.readFileSync(PAST, "utf8
 const clipKey = (lines: Line[]) => createHash("sha1").update(plain(lines.map((l) => l.text).join(" "))).digest("hex").slice(0, 12);
 const didOf = (b: StageBeat) => [b.act !== "none" ? b.act : "", b.thing !== "none" ? `${b.thing}${b.object ? ` ${b.object}` : ""}` : "", b.world !== "room" ? b.world : ""].filter(Boolean).join(" + ");
 export function remember(lines: Line[], i: Idea) {
-  try { fs.mkdirSync(path.dirname(PAST), { recursive: true }); fs.writeFileSync(PAST, JSON.stringify([...past(), { of: clipKey(lines), idea: i.idea, hand: i.hand, did: i.beats.map(didOf).filter(Boolean), open: i.beats[0]?.world }].slice(-60))); } catch (e) { console.warn("ideas:", (e as Error).message); }
+  try { fs.mkdirSync(path.dirname(PAST), { recursive: true }); fs.writeFileSync(PAST, JSON.stringify([...past(), { of: clipKey(lines), idea: i.idea, hand: i.hand, did: i.beats.map(didOf).filter(Boolean), open: i.beats[0] ? `${i.beats[0].world} ${i.beats[0].act}` : "" }].slice(-60))); } catch (e) { console.warn("ideas:", (e as Error).message); }
 }
 const pick = <T,>(all: readonly T[]) => all[Math.floor(Math.random() * all.length)];
 const PALETTES = [["#ffd21f", "#1f6feb", "#ff5a1f"], ["#ff4d8d", "#12b886", "#ffe066"], ["#7048e8", "#ff922b", "#38d9ff"], ["#e8f538", "#111827", "#ff3b6b"], ["#0b7a75", "#ffb4a2", "#f7c59f"], ["#d7263d", "#f6f1e7", "#1b998b"], ["#3a0ca3", "#4cc9f0", "#f72585"], ["#2b9348", "#eeef20", "#ff7b00"], ["#0a2463", "#fb3640", "#e2e2e2"], ["#ff8fab", "#2ec4b6", "#ffbf69"]];
@@ -214,6 +216,8 @@ export interface Ask {
   wish?: string; fix?: string;
   /** General photos can be fetched. */
   photos: boolean; accent?: string; hand?: StageHand;
+  /** More than one person in the picture, or nobody close: nothing is cut out. */
+  crowd?: boolean;
 }
 
 export async function haveIdea(q: Ask): Promise<Idea> {
@@ -261,14 +265,15 @@ Rules:
 - words are the speaker's own words, one to three that make sense by themselves ("never wins", "three hours"), never the start of a sentence.
 - At least every third beat does something to the person (act).
 - Two objects never move the same way.
-- Things come from what is said. No smileys, no hearts, no sparkles.`,
+- A line about illness, death or loss gets no joke: world dark, nothing else.
+${q.crowd ? "- There are several people in the picture and nobody is cut out: use world room or footage, and let the act happen to the whole picture.\n" : ""}- Things come from what is said. No smileys, no hearts, no sparkles.`,
     content: `${wish}${not}The idea: ${seen.idea}\nThe mood: ${seen.mood}\n\nThe lines, and the picture for each:\n${q.lines.map((l) => `${l.n}. "${l.text}"${see.get(l.n) ? `\n   picture: ${see.get(l.n)}` : ""}`).join("\n")}${footage ? `\n\nFootage that can be shown (world footage, or thing phone):\n${footage}` : "\n\nThere is no other footage, so don't use world footage."}`,
   });
   const beats = got.beats.flatMap((b) => {
     const l = q.lines.find((x) => x.n === b.line); if (!l) return [];
     const w = l.words.find((x) => plain(x.text) === plain(b.on)) ?? l.words.find((x) => stem(plain(x.text)) === stem(plain(b.on.split(" ")[0] ?? ""))) ?? l.words[0];
-    // an object nobody talks about, in words or in the picture for the line, is left out
-    const own = objectFile(b.object.trim()) ? b.object.trim() : objectFor(b.object), object = own && relates(own, `${l.text} ${see.get(l.n) ?? ""} ${b.show}`) ? own : objectFor(b.on, true) || objectFor(l.text, true);
+    // an object nobody talks about is left out
+    const own = objectFile(b.object.trim()) ? b.object.trim() : objectFor(b.object), object = own && relates(own, l.text) ? own : objectFor(b.on, true) || objectFor(l.text, true);
     if (b.thing === "stamp" && !b.words.trim()) b.words = b.items[0] ?? "";
     return [blank({ ...b, start: w.start, on: w.text, object, look: b.show || see.get(l.n) || l.text, line: l })];
   });
@@ -314,12 +319,19 @@ const WANTS: StageThing[] = ["one", "big", "tiny", "giant", "rain", "orbit"];
 /** Whatever came up with the beats: makes sure each one can be drawn, reads well, and isn't the one before again. */
 function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
   const said = new Set(q.lines.flatMap((l) => l.words.map((w) => stem(plain(w.text)))).filter((w) => w.length > 2)), usedClips = new Set<string>(), acts = new Map<StageAct, number>(), things = new Map<StageThing, number>(), out: Draft[] = [], moves = new Set<StageMotion>(), free = keys(MOTIONS).sort(() => Math.random() - 0.5);
-  let colour = 0, rooms = 0;
+  let colour = 0, rooms = 0; const shownWords = new Set<string>();
   // the objects and the opening this very speech had before stay out
-  const twin = past().filter((p) => p.of === clipKey(q.lines)).slice(-3), had = new Set(twin.flatMap((p) => p.did.flatMap((x) => x.split(" + ").map((y) => y.split(" ")[1]).filter(Boolean)))), opened = new Set(twin.map((p) => p.open));
-  for (const d of [...drafts].sort((a, b) => a.start - b.start)) {
+  const twin = past().filter((p) => p.of === clipKey(q.lines)).slice(-3), had = new Set(twin.flatMap((p) => p.did.flatMap((x) => x.split(" + ").map((y) => y.split(" ")[1]).filter(Boolean)))), opened = new Set(twin.flatMap((p) => (p.open ?? "").split(" ")).filter((x) => x !== "none"));
+  // a line that brings its own picture fills a stretch in which nothing would change
+  const fill = q.lines.filter((l) => !drafts.some((d) => d.line === l)).flatMap((l) => {
+    const keyed = l.words.filter((w) => telling(w.text)), w = keyed.find((x) => objectFor(x.text, true)) ?? keyed.sort((a, b) => b.text.length - a.text.length)[0]; if (!w) return [];
+    const object = objectFor(w.text, true), next = drafts.map((d) => d.start).filter((s) => s > w.start).sort((a, b) => a - b)[0] ?? q.seconds;
+    return next - w.start < 1.3 ? [] : [{ ...blank({ start: w.start, on: w.text, line: l, look: l.text, words: w.text, object, thing: object ? pick(["one", "big"] as const) : "none", world: "color" }), extra: true }];
+  });
+  for (const d of [...drafts, ...fill].sort((a, b) => a.start - b.start) as (Draft & { extra?: boolean })[]) {
     const b = { ...d, start: Math.max(0, d.start - 0.06), items: d.items.map((s) => s.trim()).filter(Boolean).slice(0, 5) }, last = out[out.length - 1];
-    if (last && b.start - last.start < 1.05) continue;
+    if (last && b.start - last.start < (b.extra ? 2.4 : 1.05)) continue;
+    delete b.extra;
     // what it needs to be drawn
     if (b.object && had.has(b.object)) b.object = "";
     if (WANTS.includes(b.thing) && !b.object) b.thing = "none";
@@ -333,7 +345,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     if (b.thing === "meter") { b.from = Math.max(0, Math.min(100, b.from)); b.to = Math.max(0, Math.min(100, b.to)); if (Math.abs(b.from - b.to) < 15) { b.from = 15; b.to = 100; } }
     // big words are the speaker's own, few, and not the ones just seen
     b.words = b.words.trim() ? keyWords(b.line, b.on, b.words) : "";
-    if (last?.words && b.words && plain(last.words) === plain(b.words)) b.words = "";
+    const root = b.words.split(" ").map((w) => stem(plain(w))).join(" "); if (root && shownWords.has(root)) b.words = "";
     if (b.thing === "stamp" && !b.words) b.thing = "none";
     if (["pile", "less", "list", "board", "versus"].includes(b.thing) && b.thing !== "pile" && b.thing !== "less") b.words = "";
     // the place behind them
@@ -347,22 +359,37 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     if (b.act === "delete") { if (last?.world === "empty" || !last && b.start < 0.4) b.act = "none"; b.world = "empty"; }
     // the checkerboard only makes sense when something was wiped away
     if (b.world === "empty" && b.act !== "delete" && b.act !== "vanish") b.world = "color";
+    if (!last && opened.has(b.act)) b.act = "none";
+    // not a joke: the person, the light and their words
+    if (HEAVY.test(b.line.text)) { b.act = "none"; b.thing = "none"; b.object = ""; b.items = []; b.words = ""; delete b.clip; delete b.photo; b.world = q.crowd ? "room" : "dark"; if (!last || last.world !== b.world) out.push(b); continue; }
+    // several people: the picture itself moves, and there is no "behind them"
+    if (q.crowd) {
+      if (b.act === "copies" || b.act === "delete") b.act = "grow";
+      if (b.act !== "none" && (acts.get(b.act) ?? 0) >= 1) b.act = "none";
+      if (b.thing === "giant" || b.thing === "orbit") b.thing = b.object ? "one" : "none";
+      if (b.motion === "hat" || b.motion === "hit") b.motion = "drop";
+      if (!["footage", "photo"].includes(b.world) || b.act !== "none") b.world = b.act !== "none" && b.act !== "grow" ? "color" : "room";
+    }
     // their own room is where they come back to, not where they stay
-    if (b.world === "room" && (last?.world === "room" || rooms >= Math.max(1, Math.round(drafts.length / 3)) || (!last && opened.has("room")))) b.world = last?.world === "color" ? "dark" : "color";
+    if (!q.crowd && b.world === "room" && (last?.world === "room" || rooms >= Math.max(1, Math.round(drafts.length / 3)) || (!last && opened.has("room")))) b.world = last?.world === "color" ? "dark" : "color";
     if (b.world === "room" && ["slices", "vanish", "shrink", "flip", "bend"].includes(b.act)) b.world = last?.world === "color" ? "dark" : "color"; // they are still sitting in the picture of the room
     if (b.world === "room") rooms++;
     // not the same again
-    if (last && last.world === b.world && !["footage", "photo", "room"].includes(b.world)) b.world = b.world === "color" ? "dark" : "color";
+    if (!q.crowd && last && last.world === b.world && !["footage", "photo", "room"].includes(b.world)) b.world = b.world === "color" ? "dark" : "color";
     if (b.act !== "none" && (acts.get(b.act) ?? 0) >= (b.act === "shake" ? 2 : 1)) b.act = b.world === "empty" && b.act === "delete" ? "none" : "none";
     if (b.thing !== "none" && last?.thing === b.thing) b.thing = b.object ? (b.thing === "one" ? "big" : "one") : "none";
     if ((b.thing === "stamp" || b.thing === "board" || b.thing === "count") && (things.get(b.thing) ?? 0) >= 1) b.thing = "none";
     if (b.world === "numbers" && b.act !== "none") b.act = "none";
     // room for one of them: words, or something as big as the words
-    if (b.thing === "giant" || b.act === "flip" || b.act === "grow") { if (b.thing === "giant" && b.act !== "none") b.act = "none"; b.words = ""; }
+    if (b.thing === "giant" || b.act === "flip" || (b.act === "grow" && !q.crowd)) { if (b.thing === "giant" && b.act !== "none") b.act = "none"; b.words = ""; }
     if (b.thing === "none" && b.act === "none" && !b.words && !b.clip && !b.photo) b.words = keyWords(b.line, b.on, "");
     if (last && b.world === "room" && last.world === "room" && b.thing === "none" && b.act === "none" && !b.words) continue; // nothing happens: let the last one go on
     if (b.world === "color") b.color = hand.palette[colour++ % hand.palette.length];
     if (["one", "big", "tiny"].includes(b.thing)) { if (!b.motion || moves.has(b.motion)) b.motion = free.find((m) => !moves.has(m)) ?? "drop"; moves.add(b.motion); }
+    // over a busy picture words have to earn their place
+    if (q.crowd && b.words && b.thing === "none" && b.act === "none" && !/\d/.test(b.words) && last?.words) b.words = "";
+    if (q.crowd && last && b.world === "room" && b.thing === "none" && b.act === "none" && !b.words) continue;
+    if (b.words) shownWords.add(b.words.split(" ").map((w) => stem(plain(w))).join(" "));
     b.voice = hand.font;
     acts.set(b.act, (acts.get(b.act) ?? 0) + 1); things.set(b.thing, (things.get(b.thing) ?? 0) + 1);
     out.push(b);

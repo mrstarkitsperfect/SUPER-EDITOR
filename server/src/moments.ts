@@ -4,7 +4,7 @@ import { CAPTION_LOOKS } from "../../shared/captions.ts";
 import { applyStyle, appendSource, buildCaptionCues, emptyTimeline, mainTrack, timelineDuration, timelineWords, type Ctx } from "./engine.ts";
 import type { PlanParams } from "../../shared/types.ts";
 import { objectFor, toLines } from "./ideas.ts";
-import { actOut } from "./scene.ts";
+import { actOut, watch } from "./scene.ts";
 import { ripple } from "./engine.ts";
 
 type Tell = (p: number, m: string) => void;
@@ -17,7 +17,7 @@ export function talkStretches(tl: Timeline, ctx: Ctx, long = 18): Stretch[] {
     if (i.type !== "clip" || i.sound || (i.speed ?? 1) !== 1) continue;
     const a = ctx.media.find((m) => m.id === i.assetId);
     // a crowd can't be cut out around one voice: only people who talk to the camera
-    if (!i.assetId || !a || a.photo || a.design || a.builtIn || (a.story && a.story.kind !== "confessional") || i.duration < 1) continue;
+    if (!i.assetId || !a || a.photo || a.design || a.builtIn || (a.story && a.story.kind !== "confessional") || i.duration < 0.2) continue;
     const last = runs[runs.length - 1];
     if (last && last.key === i.assetId && Math.abs(last.end - i.start) < 0.05) last.end = i.start + i.duration; else runs.push({ start: i.start, end: i.start + i.duration, key: i.assetId });
   }
@@ -54,6 +54,7 @@ export async function actOutBest(tl: Timeline, ctx: Ctx, tell: Tell, o: { all?: 
 /** Short videos out of a long one, each cut tight, upright, captioned, and acted out with an idea of its own. */
 export async function makeClips(asset: MediaAsset, found: ClipSuggestion[], params: PlanParams, ctx: Ctx, tell: Tell, wish?: string): Promise<{ name: string; timeline: Timeline }[]> {
   const out: { name: string; timeline: Timeline }[] = [], looks = CAPTION_LOOKS.map((l) => l.id).sort(() => Math.random() - 0.5);
+  await watch(asset); // upright before it is cut
   for (const [k, c] of found.entries()) {
     const tl = emptyTimeline(); appendSource(tl, { assetId: asset.id }, ctx);
     const v1 = mainTrack(tl), it = v1.items[0] as ClipItem, words = asset.transcript?.words ?? [];
@@ -64,7 +65,10 @@ export async function makeClips(asset: MediaAsset, found: ClipSuggestion[], para
     applyStyle(tl, { ...params, aspect: "9:16", captions: { style: "bold-pop", position: "bottom", look: looks[k % looks.length] } }, ctx);
     tl.captions = { style: "bold-pop", position: "bottom", look: looks[k % looks.length] };
     tl.audio = { ...(tl.audio ?? { channels: "stereo", gainDb: 0, denoise: false, voice: false }), normalize: true };
-    await actOutBest(tl, ctx, (p, m) => tell((k + p) / found.length, `Video ${k + 1} of ${found.length}: ${m.toLowerCase()}`), { all: true, wish }).catch((e) => console.warn("clip:", (e as Error).message));
+    const say = (p: number, m: string) => tell((k + p) / found.length, `Video ${k + 1} of ${found.length}: ${m.toLowerCase()}`);
+    const did = await actOutBest(tl, ctx, say, { all: true, wish }).catch((e) => { console.warn("clip:", (e as Error).message); return []; });
+    // choppy talk with no clear stretch in it: then the whole of it is one scene
+    if (!did.length) await actOut(tl, 0, Math.min(40, timelineDuration(tl)), ctx, say, { wish }).catch((e) => console.warn("clip:", (e as Error).message));
     buildCaptionCues(tl, ctx);
     out.push({ name: `${k + 1}. ${c.title}`.slice(0, 60), timeline: tl });
   }

@@ -65,6 +65,8 @@ export interface MediaAsset {
   photo?: string;
   /** Music that came with the editor. */
   builtIn?: boolean;
+  /** Somebody looked: one person talks to the camera in it (they can be cut out), or it shows something else. */
+  onePerson?: boolean;
   /** Filmed sideways and turned upright here: degrees clockwise. */
   turned?: number;
   /** Linked file: the original stays where it is on disk and nothing is copied. */

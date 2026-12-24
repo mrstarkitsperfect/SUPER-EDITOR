@@ -15,6 +15,8 @@ export interface Frame {
   src: Canvas; who: Canvas | null;
   /** Where the person is in the picture, steadied over time. */
   box: Box | null;
+  /** Nobody is cut out: what would happen to the person happens to the whole picture. */
+  crowd?: boolean;
   accent: string; hand: StageHand; beats: StageBeat[];
   /** The picture for a beat's background (moving footage or a photo) and its object, when it has one. */
   place: (beat: number) => Canvas | Image | null;
@@ -87,9 +89,9 @@ const crown = (f: Frame) => (f.box ? f.box.y : f.H * 0.34);
 /** Big words behind the person's head: as big as the frame allows, with the head covering a bit of the last line. */
 function behind(f: Frame, text: string, font: string, o: { color: string; second?: string; p: number; left: number; under?: boolean; hat?: number }) {
   const { x, W, H, hand } = f, top = H * ((W < H ? 0.075 : 0.05) + (o.under ? 0.045 : 0)), head = crown(f) - (o.hat ?? 0), look = hand.words;
-  const room = clamp(head - top + H * 0.022, H * 0.13, H * (W < H ? 0.4 : 0.6));
+  const room = f.crowd ? H * (W < H ? 0.1 : 0.17) : clamp(head - top + H * 0.022, H * 0.13, H * (W < H ? 0.4 : 0.6));
   const b = block(x, look === "bars" && font === FONT.heavy ? text : text.toUpperCase(), font, W * (look === "tilt" ? 0.86 : look === "bars" ? 0.84 : 0.93), room, { lines: W < H ? 4 : 3, gap: look === "bars" ? 0.3 : 0.1 });
-  const y = Math.max(top, Math.min(head + H * 0.02 - b.h, top + (room - b.h) * 0.7)), leave = clamp(o.left / 0.2);
+  const y = f.crowd ? top : Math.max(top, Math.min(head + H * 0.02 - b.h, top + (room - b.h) * 0.7)), leave = clamp(o.left / 0.2);
   x.save();
   if (look === "tilt") { x.translate(W / 2, y + b.h / 2); x.rotate(hand.seed % 2 ? -0.09 : 0.09); x.translate(-W / 2, -y - b.h / 2); }
   put(x, b, W / 2, y, (l, lx0, ly, i) => {
@@ -150,7 +152,7 @@ const wallSpots = (n: number, W: number, H: number): (Box & { r: number })[] => 
 function world(f: Frame, n: Now) {
   const { x, W, H } = f, u = unit(f), { b, i, p } = n;
   const pic = f.place(i);
-  if (b.world === "room" || ((b.world === "footage" || b.world === "photo") && !pic)) { x.drawImage(f.src, 0, 0); if (b.words && b.where === "behind") { x.fillStyle = `rgba(0,0,0,${0.32 * out3(p / 0.3)})`; x.fillRect(0, 0, W, H); } return; }
+  if (b.world === "room" || ((b.world === "footage" || b.world === "photo") && !pic)) { x.drawImage(f.src, 0, 0); if (b.words && b.where === "behind") { if (f.crowd) { const g = x.createLinearGradient(0, 0, 0, H * 0.3); g.addColorStop(0, `rgba(0,0,0,${0.6 * out3(p / 0.3)})`); g.addColorStop(1, "rgba(0,0,0,0)"); x.fillStyle = g; } else x.fillStyle = `rgba(0,0,0,${0.32 * out3(p / 0.3)})`; x.fillRect(0, 0, W, H); } return; }
   if (b.world === "empty") { x.drawImage(checker(W, H, 34 * u), 0, 0); return; }
   if (b.world === "color") {
     x.fillStyle = b.color || f.accent; x.fillRect(0, 0, W, H);
@@ -223,7 +225,7 @@ function person(f: Frame, n: Now) {
       for (let k = 4; k >= 1; k--) { const q = back((p - k * 0.1) / 0.3), s = 1 - k * 0.12; if (p - k * 0.1 <= 0) continue; for (const d of [-1, 1]) { x.save(); x.translate(cx + d * W * 0.21 * k * q, H); x.scale(s, s); x.translate(-cx, -H); x.filter = `brightness(${1 - k * 0.13})`; x.drawImage(who, 0, 0); x.restore(); } }
       stand(); return;
     }
-    case "shrink": case "grow": { const to = b.act === "shrink" ? 0.42 : 1.42, k = mix(1, to, in1 * (b.act === "grow" ? 1 : back(p / 0.4))); x.save(); x.translate(cx, H); x.scale(k, k); x.translate(-cx, -H); stand(); x.restore(); return; }
+    case "shrink": case "grow": { const to = b.act === "shrink" ? 0.58 : 1.42, k = mix(1, to, in1 * (b.act === "grow" ? 1 : back(p / 0.4))); x.save(); x.translate(cx, H); x.scale(k, k); x.translate(-cx, -H); stand(); x.restore(); return; }
     case "shake": { const q = 11 * u * Math.exp(-Math.max(0, p - 1.2)); x.save(); x.translate(Math.sin(f.t * 61) * q, Math.cos(f.t * 47) * q); x.rotate(Math.sin(f.t * 53) * 0.006); stand(); x.restore(); return; }
     case "flip": { const q = inOut(p / 0.5) * (left < 0.4 ? inOut(left / 0.4) : 1); x.save(); x.translate(W / 2, H / 2); x.rotate(Math.PI * q); x.translate(-W / 2, -H / 2); stand(); x.restore(); return; }
     case "slices": {
@@ -415,23 +417,26 @@ function turning(f: Frame, i: number, p: number, before: () => void) {
 // ---------- one frame ----------
 
 export function drawStage(f: Frame) {
-  const { x, W, H } = f;
+  const { x, W, H } = f, whole = !!f.crowd;
   let i = 0; for (let k = 0; k < f.beats.length; k++) if (f.t >= f.beats[k].start) i = k;
   const b = f.beats[i]; if (!b) { x.drawImage(f.src, 0, 0); return; }
   const n: Now = { b, i, p: f.t - b.start, left: b.end - f.t }, was = i ? f.beats[i - 1] : null, old: Now | null = was ? { b: { ...was, words: "", thing: "none" }, i: i - 1, p: f.t - was.start, left: 9 } : null;
   const moved = !!was && (was.world !== b.world || b.world === "footage" || b.world === "photo" || b.world === "wall") && !(was.world === "room" && b.world === "room");
+  if (whole) f.who = b.act !== "none" && b.act !== "grow" && b.act !== "delete" ? f.src : null;
   // the camera leans in a little on every beat, the other way every time
   const z = i % 2 ? mix(1.075, 1.02, out3(n.p / 5)) : mix(1.0, 1.06, out3(n.p / 5)), cx = f.box ? f.box.x + f.box.w / 2 : W / 2, cy = f.box ? Math.min(H * 0.6, f.box.y + f.box.h * 0.3) : H * 0.45;
   const hit = n.p < 0.12 && moved ? 1.05 - (n.p / 0.12) * 0.05 : 1;
-  x.save(); x.translate(cx, cy); x.scale(z * hit, z * hit); x.translate(-cx, -cy);
+  const close = whole && b.world === "room" ? 1 + ((b.act === "grow" ? 0.34 : i % 2 ? 0.16 : 0) * out3(n.p / 0.25)) : 1;
+  x.save(); x.translate(cx, cy); x.scale(z * hit * close, z * hit * close); x.translate(-cx, -cy);
   world(f, n);
   if (b.act === "delete" && old) deleting(f, n, () => world(f, old));
   else if (moved && n.p < 0.24 && old) {
     turning(f, i, n.p / 0.24, () => world(f, old));
   }
+  if (whole) { person(f, n); x.restore(); x.save(); }
   if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent)); behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left, under: b.thing === "meter" && f.W < f.H, hat: b.motion === "hat" && ["one", "big", "tiny"].includes(b.thing) ? Math.min(f.W, f.H) * (b.thing === "big" ? 0.3 : 0.24) : 0 }); }
   thingsBehind(f, n);
-  person(f, n);
+  if (!whole) person(f, n);
   x.restore();
   thingsFront(f, n);
   if (b.act === "delete") deleteTools(f, n);

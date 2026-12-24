@@ -4,13 +4,15 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import type { ClipItem, Design, MediaAsset, StageBeat, Timeline } from "../../shared/types.ts";
 import type { DesignJob } from "./design-worker.ts";
 import { FONTS_DIR } from "./ass.ts";
-import { aiEnabled } from "./ai.ts";
+import { aiEnabled, askStructured } from "./ai.ts";
 import { DEFAULT_COLOR, mainTrack, splitAt, timelineWords, type Ctx } from "./engine.ts";
-import { ffmpegPath, HDR_TO_SDR, probe, thumbnail } from "./ffmpeg.ts";
+import { ffmpegPath, frameJpeg, HDR_TO_SDR, probe, thumbnail } from "./ffmpeg.ts";
+import { turnVideo } from "./storage.ts";
 import { grab } from "./grab.ts";
 import { haveIdea, lookOver, remember, objectFile, plainIdea, toLines, type Ask, type Idea, type Shown } from "./ideas.ts";
 import { frameSize, renderTimeline } from "./render.ts";
@@ -61,6 +63,32 @@ async function photoOf(about: string, tall: boolean, names: Set<string>): Promis
   return null;
 }
 
+// ---------- who is in the picture ----------
+
+const Look = z.object({
+  heads: z.enum(["up", "left", "right", "down"]).describe("which way the tops of people's heads point in the pictures. up = upright, normal. left or right = everybody lies on their side"),
+  who: z.enum(["one person talking to the camera", "several people", "no person close by"]).describe("who is in the pictures"),
+});
+/** Looks at a clip once: is it upright, and is it one person who can be cut out? Turns it when it was filmed sideways. */
+export async function watch(a: MediaAsset): Promise<void> {
+  if (a.onePerson !== undefined || a.design || a.photo || a.hasVideo === false) return;
+  if (a.story?.kind === "confessional") { a.onePerson = true; return; } // watched before, for a story
+  if (!aiEnabled()) return;
+  try {
+    const ask = async (vf?: string) => {
+      const stills = await Promise.all([0.2, 0.5, 0.8].map((k) => frameJpeg(assetPath(a), a.duration * k, 480, vf && `${vf},scale=480:-2`)));
+      return askStructured(Look, { effort: "low", maxTokens: 400, system: "You sort video clips by looking at three stills of each.", content: [...stills.map((s) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: s.toString("base64") } })), { type: "text" as const, text: "Three stills of one clip. Which way do the heads point, and who is in it?" }] });
+    };
+    let r = await ask();
+    if (r.heads !== "up") {
+      // turned for a second look first: only when that is upright was it really sideways
+      const by = r.heads === "left" ? 90 : r.heads === "right" ? 270 : 180, again = await ask(by === 90 ? "transpose=1" : by === 270 ? "transpose=2" : "hflip,vflip");
+      if (again.heads === "up") { await turnVideo(a, by); r = again; }
+    }
+    a.onePerson = r.who === "one person talking to the camera"; save();
+  } catch (e) { console.warn("looking at the clip:", (e as Error).message); }
+}
+
 // ---------- drawing ----------
 
 function draw(job: DesignJob, tell?: (p: number) => void): Promise<void> {
@@ -102,6 +130,8 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
   if (all.length < 4) throw new Error("Nobody says enough there to act out. Pick a part where someone talks, and make sure it has a transcript.");
   const words = all.map((w) => ({ text: w.text, start: r3(Math.max(0, w.start - from)), end: r3(Math.min(to, w.end) - from) })), lines = toLines(words), seconds = r3(to - from);
 
+  tell(0.01, "Having a look at it");
+  for (const a of new Set(mainTrack(tl).items.flatMap((i) => (i.type === "clip" && i.start < to && i.start + i.duration > from ? [ctx.media.find((m) => m.id === i.assetId)] : [])))) if (a) await watch(a);
   tell(0.02, "Cutting the plain version");
   const plainCut: Timeline = {
     aspect: tl.aspect, color: { ...DEFAULT_COLOR }, captions: { style: "none", position: "bottom" },
@@ -115,7 +145,8 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
     const [W, H] = frameSize(tl.aspect, 1080), info = await probe(base.file), fps = info.fps || 30, tall = W < H;
     const mine = new Set(mainTrack(tl).items.flatMap((i) => (i.type === "clip" && i.assetId && i.start < to && i.start + i.duration > from ? [i.assetId] : [])));
     const names = new Set(ctx.media.flatMap((m) => m.story?.people ?? []).flatMap((n) => n.toLowerCase().split(/\s+/)));
-    const q: Ask = { lines, seconds, shown: footage(ctx, mine, words.map((w) => w.text)), wish: ask.wish, photos: true };
+    const crowd = mine.size > 0 && [...mine].some((k) => ctx.media.find((m) => m.id === k)?.onePerson === false);
+    const q: Ask = { crowd, lines, seconds, shown: footage(ctx, mine, words.map((w) => w.text)), wish: ask.wish, photos: true };
     // photos are fetched first: a moment that was nothing but a photo nobody has goes, and the ones around it last longer
     const photos = async (i: Idea): Promise<Idea> => {
       for (const b of [...i.beats]) {
@@ -144,7 +175,7 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
         if (a) clips[k] = a.preview ? { file: fileFromUrl(a.preview), at: b.clip!.at } : { file: assetPath(a), at: b.clip!.at, ...(a.hdr ? { filter: HDR_TO_SDR(a.hdr) } : {}) };
         if (b.object) { const f = objectFile(b.object); if (f) things[b.object] = f; else { b.object = ""; } }
       }
-      return { input: base.file, output: out, ffmpeg: ffmpegPath(), fonts: FONTS_DIR, model, W, H, fps, fpsExpr: String(fps), seconds: Math.min(seconds, info.duration), accent: idea.accent, hand: idea.hand, beats, clips, things };
+      return { input: base.file, output: out, ffmpeg: ffmpegPath(), fonts: FONTS_DIR, model, W, H, crowd, fps, fpsExpr: String(fps), seconds: Math.min(seconds, info.duration), accent: idea.accent, hand: idea.hand, beats, clips, things };
     };
     const look = async (i: Idea) => {
       const at = i.beats.map((b) => Math.min(b.end - 0.08, b.start + Math.max(0.75, (b.end - b.start) * 0.6))), job = await jobFor(i.beats);
