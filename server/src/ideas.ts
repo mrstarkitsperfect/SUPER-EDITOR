@@ -333,12 +333,16 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     if (last && b.start - last.start < (b.extra ? 2.4 : 1.05)) continue;
     delete b.extra;
     // what it needs to be drawn
-    if (b.object && had.has(b.object)) b.object = "";
+    // seen in an earlier edit of this: gone where something else happens, and otherwise it turns up in another way
+    if (b.object && had.has(b.object)) {
+      const seen = twin.flatMap((p) => p.did).join(" "), ways = (["rain", "giant", "tiny", "big", "one", "orbit"] as const).filter((w) => !seen.includes(`${w} ${b.object}`) && w !== last?.thing);
+      if (b.act !== "none" || !ways.length) b.object = ""; else if (WANTS.includes(b.thing)) b.thing = ways[0];
+    }
     if (WANTS.includes(b.thing) && !b.object) b.thing = "none";
     if (b.act === "none") { const cue = CUES.find(([r]) => r.test(b.line.text)), left = cue?.[1].filter((x) => !acts.get(x) && !twin.some((p) => p.did.some((y) => y.includes(x)))); if (left?.length && !["giant", "phone", "list", "board"].includes(b.thing)) b.act = left[0]; }
     if ((b.thing === "pile" || b.thing === "less" || b.thing === "list" || b.thing === "board") && b.items.length < 2) b.thing = b.object ? "one" : "none";
     // labels are about what was said, not a description of the picture
-    if (b.items.length && b.items.filter((s) => plain(s).split(" ").some((w) => said.has(stem(w)))).length < b.items.length / 2) { b.items = []; b.thing = b.object && !had.has(b.object) ? "one" : "none"; }
+    if (b.items.length && b.items.filter((s) => plain(s).split(" ").some((w) => said.has(stem(w)))).length < b.items.length / 2) { b.items = []; b.thing = b.object ? "one" : "none"; }
     if (b.thing === "meter" && !/\d|\b(?:hours?|minutes?|seconds?|days?|half|full|empty|more|less|most|percent|almost|energy|patience|battery|time|scores?|points|level|too much|enough|tired)\b/i.test(b.line.text)) b.thing = b.object ? "one" : "none";
     if (b.thing === "versus" && b.items.length !== 2) b.thing = "none";
     if (b.thing === "count" && !(Number.isFinite(b.to) && b.from !== b.to)) b.thing = "none";
