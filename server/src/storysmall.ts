@@ -20,13 +20,16 @@ const isSign = (c: Clip) => !!c.a.photo && /\b(flyer|poster|sign|schedule|invita
 /** Small models like to leave the brackets, quotes and emphasis marks in. */
 const clean = (t: string, n: number) => short(t.replace(/[*_#"“”]/g, "").replace(/\\n/g, "\n").trim(), n);
 
+/** "Rivera" and "Riveras" are both the Riveras; a name that is written with an s in the notes stays as it is. */
+export const famous = (name: string) => (/s$/i.test(name) ? name : `${name}s`);
+
 // ---------- who is who ----------
 
 const Looks = z.object({
   wear: z.string().describe("what MOST of them wear that sets them apart from other groups: hats, shirts, colors. At most 12 words"),
   count: z.number().describe("how many people are in the group"),
   writing: z.string().describe("words you can read on their clothes or on a sign, exactly. Otherwise empty"),
-  arriving: z.boolean().describe("true when a group of people walks in, arrives or lines up together"),
+  walking: z.boolean().describe("true when they walk toward the camera, climb stairs or arrive"),
 });
 const Groups = z.object({
   groups: z.array(z.object({
@@ -43,44 +46,46 @@ export async function whoSmall(clips: Clip[], o: StoryOptions): Promise<Who> {
   const together = clips.filter((c) => !isTalk(c) && c.story.kind !== "unusable" && !c.a.photo && /\b(?:walk|arriv|enter(?!tain)|climb|introduc|line[sd]? up|stairs|steps)/i.test(c.story.summary)).slice(0, 40);
   const seen: { c: Clip; l: z.infer<typeof Looks>; named: string }[] = [];
   // it would tell you it heard any name you ask about: whether a name was said or written is looked up, not asked
-  const names = [...new Set(`${o.brief ?? ""} ${o.cast ?? ""}`.match(/\p{Lu}[\p{L}'-]{2,}/gu) ?? [])].map((n) => n.replace(/s$/, ""));
+  const names = [...new Set(`${o.brief ?? ""} ${o.cast ?? ""}`.match(/(?<![.!?]\s*|^)\b\p{Lu}[\p{L}'-]{2,}/gu) ?? [])].map((n) => n.replace(/s$/, ""));
   const nameIn = (t: string) => names.find((n) => new RegExp(`\\b${n}(?:e?s)?\\b`, "i").test(t)) ?? "";
   for (const c of together) {
     const d = c.a.duration, jpg = await strip(c.a, [0.25, 0.5, 0.75].map((x) => clamp(d * x, 0, Math.max(0, d - 0.2))), 420);
     if (!jpg) continue;
     const l = await askStructured(Looks, { effort: "low", keep: true, maxTokens: 400, system: `You describe groups of people in home videos so they can be told apart. ${DATA}`, content: [image(jpg), { type: "text", text: `Three moments from one clip. ${short(words(c), 500) ? `Said in it: ${short(words(c), 500)}` : "Nobody speaks."}\nDescribe the main group.` }] });
-    if (l.arriving && l.count > 1) seen.push({ c, l, named: nameIn(`${words(c)} ${l.writing}`) });
+    if (l.count > 1) seen.push({ c, l, named: nameIn(`${words(c)} ${l.writing}`) });
   }
   if (seen.length < 2) return { people: [], groups: [] };
   const r = await askStructured(Groups, {
     effort: "medium", keep: true, maxTokens: 6000,
     system: `You keep the who's who for a film crew. Same outfits = same group. One group gets one name and one name goes to one group. ${DATA}`,
-    content: `${notes(o)}\n\nClips of groups arriving, in the order they were filmed:\n${seen.map(({ c, l, named }) => `Clip ${c.n}: ${l.count} people, ${l.wear}.${named ? ` Name heard or seen: ${named}.` : ""}${words(c) ? ` Said: ${short(words(c), 260)}` : ""}`).join("\n")}\n\nSort these clips into groups by what they wear, then give each group one of the names in the maker's notes. Start with the names that were heard or seen. A name nothing points to goes to the group that is left over, with proven false.`,
+    content: `${notes(o)}\n\nClips with groups of people, in the order they were filmed:\n${seen.map(({ c, l, named }) => `Clip ${c.n}: ${l.count} people, ${l.wear}.${l.writing ? ` Written on them: ${short(l.writing, 60)}.` : ""}${l.walking ? " Walking in." : ""}${named ? ` Name heard or seen: ${named}.` : ""}${words(c) ? ` Said: ${short(words(c), 260)}` : ""}`).join("\n")}\n\nSort these clips into groups by what they wear (same hats or same shirts = same group; the words for a color can differ a little), then give each group one of the names in the maker's notes. What the notes say about someone's clothes decides first, then the names that were heard or seen. Clips where the groups are mixed, or that fit no group, are left out. A name nothing points to goes to the group that is left over, with proven false.`,
   });
   const byN = new Map(seen.map((x) => [x.c.n, x])), taken = new Set<number>(), given = new Set<string>();
+  // "the Riveras in the yellow hats": the maker said it, so it is certain
+  const told = (name: string, wear: string) => (o.brief ?? "").split(/[.;,\n]|\band\b/).some((x) => x.toLowerCase().includes(name.toLowerCase().replace(/s$/, "")) && (wear.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !/^(shirts?|with|black|pants|text|white)$/.test(w) && x.toLowerCase().includes(w.replace(/s$/, ""))).length > 0);
   const groups = [...r.groups].sort((a, b) => Number(b.proven) - Number(a.proven)).flatMap((g) => {
     const name = clean(g.name, 30).replace(/^the\s+|\s+family$/gi, ""), mine = [...new Set(g.clips)].filter((n) => byN.has(n) && !taken.has(n));
     if (!name || given.has(name.toLowerCase()) || !mine.length) return [];
     given.add(name.toLowerCase()); mine.forEach((n) => taken.add(n));
     // it says "proven" easily: the name has to be in the words or in the picture of one of these clips
     const sure = g.proven && mine.some((n) => { const x = byN.get(n)!; return !!x.named && name.toLowerCase().startsWith(x.named.toLowerCase()); });
-    return [{ name, looks: clean(g.wear, 90), evidence: g.proof, sure, clips: mine }];
+    // the ones where they walk in come first: those are for the introduction
+    mine.sort((a, b) => Number(byN.get(b)!.l.walking) - Number(byN.get(a)!.l.walking));
+    return [{ name, looks: clean(g.wear, 90), evidence: g.proof, sure: sure || told(name, g.wear), clips: mine }];
   });
   return { people: [], groups };
 }
 
 // ---------- episodes and scenes ----------
 
-export interface SmallScene { name: string; what: string; clips: Clip[]; talks: Beat[] }
+export interface SmallScene { name: string; what: string; interest: number; clips: Clip[]; talks: Beat[] }
 
-const Split = z.object({
+const Found = z.object({
   events: z.array(z.object({
     name: z.string().describe("two to four words"),
     what: z.string().describe("one sentence: what happens and how it ends"),
-    first: z.number().describe("number of its first clip"),
-    last: z.number().describe("number of its last clip"),
-    interest: z.number().describe("1 to 10: how much a stranger would enjoy watching this. A contest, a mishap or a party is 7 to 10; driving, waiting or cleaning is 1 to 3"),
-  })).describe("in the order they happened, together covering all clips"),
+    interest: z.number().describe("1 to 10: how much a stranger would enjoy watching this. A contest, a mishap or a party is 7 to 10; driving, waiting or standing around is 1 to 3"),
+  })).describe("in the order they happened"),
 });
 const Bundle = z.object({
   videos: z.array(z.object({
@@ -92,28 +97,55 @@ const Bundle = z.object({
 
 const lineOf = (c: Clip) => `${c.n}. ${stamp(c)}, ${Math.round(c.a.duration)}s: ${short(c.story.summary, 150)}${c.lines.length ? ` "${short(words(c), 90)}"` : ""}`;
 
-/** What happened, in order. A long shoot is read in pieces that end where filming stopped for a while. */
+/**
+ * What happened, in order. First a list of events from reading everything in pieces, then one list without doubles, then every clip
+ * is put with its event: different things happen side by side in a house full of people, so "from clip 10 to 40" is never right.
+ */
 async function eventsOf(clips: Clip[], o: StoryOptions): Promise<SmallScene[]> {
   const action = clips.filter((c) => !isTalk(c) && !isSign(c)), signs = clips.filter(isSign).slice(0, 4);
-  const pieces: Clip[][] = [[]];
-  for (const c of action) {
-    const p = pieces[pieces.length - 1], prev = p[p.length - 1];
-    if (prev && ((p.length >= 30 && c.when - prev.when > 1500) || p.length >= 70)) pieces.push([c]); else p.push(c);
-  }
-  const out: SmallScene[] = [];
-  for (const p of pieces.filter((x) => x.length)) {
-    const r = await askStructured(Split, {
-      effort: "medium", keep: true, maxTokens: 7000,
+  // photos and live photos say little by themselves and would drown the rest
+  const telling = action.filter((c) => !c.a.photo && !isSnap(c.a)), read = telling.length > 8 ? telling : action;
+  const signText = signs.length ? `\nSigns and flyers seen: ${signs.map((c) => short(c.story.summary, 300)).join(" | ")}` : "";
+  const found: z.infer<typeof Found>["events"] = [];
+  const size = Math.max(25, Math.ceil(read.length / Math.ceil(read.length / 45)));
+  for (let i = 0; i < read.length; i += size) {
+    const p = read.slice(i, i + size);
+    found.push(...(await askStructured(Found, {
+      effort: "medium", keep: true, maxTokens: 3000,
       system: `You are the assistant editor of a home video. You find out what happened from a list of clips. ${DATA}`,
-      content: `${notes(o)}${signs.length ? `\nSigns and flyers seen: ${signs.map((c) => short(c.story.summary, 300)).join(" | ")}` : ""}\n\nCLIPS in filming order (number, time, length, what is seen, what is said)\n${p.map(lineOf).join("\n")}\n\nWhat happened here? Name the separate events, 1 to 6 of them. An event is something people would tell a friend about (a contest, a photo shoot, a power cut), and it runs from its first clip to its last. Clips ${p[0].n} to ${p[p.length - 1].n}.`,
-    });
-    const ev = r.events.filter((e) => e.last >= e.first).sort((a, b) => a.first - b.first);
-    const made = (ev.length ? ev : [{ name: "The day", what: "", first: p[0].n, last: p[p.length - 1].n, interest: 5 }]).map((e) => ({ name: clean(e.name, 50), what: clean(e.what, 220), clips: [] as Clip[], talks: [], from: e.first }));
-    // every clip belongs to the last event that started before it, so gaps and overlaps in its answer don't matter
-    for (const c of p) (made.filter((e) => e.from <= c.n).pop() ?? made[0]).clips.push(c);
-    out.push(...made.filter((e) => e.clips.length));
+      content: `${notes(o)}${signText}\n\nCLIPS in filming order (number, time, length, what is seen, what is said)\n${p.map(lineOf).join("\n")}\n\nWhat happened here? Name the events, 1 to 5 of them. An event is something people would tell a friend about (a contest, a photo shoot, a power cut). Go by what is said in the clips, not by what the maker hopes the video will look like.`,
+    })).events);
   }
-  return out;
+  let events = found;
+  if (read.length > size) {
+    events = (await askStructured(Found, {
+      effort: "medium", keep: true, maxTokens: 3000,
+      system: `You are the assistant editor of a home video. ${DATA}`,
+      content: `${notes(o)}${signText}\n\nThis list of events was made in pieces, so the same thing can be in it more than once under different names:\n${found.map((e, i) => `${i + 1}. ${e.name}: ${e.what}`).join("\n")}\n\nMake one clean list of 4 to 9 separate events, in the order they happened. All rounds, tastings and judging of one contest are ONE event. Everything about taking the group photos is ONE event. Leave out what is hardly anything.`,
+    })).events;
+  }
+  events = events.slice(0, 12);
+  if (!events.length) events = [{ name: "The day", what: "", interest: 5 }];
+  const made: SmallScene[] = events.map((e) => ({ name: clean(e.name, 50), what: clean(e.what, 220), interest: clamp(e.interest || 5, 1, 10), clips: [], talks: [] }));
+  if (made.length === 1) { made[0].clips = action; return made; }
+  const Sort = z.object({ clips: z.array(z.object({ clip: z.number(), event: z.number().describe("event number, 0 when it belongs to none of them") })) });
+  const home = new Map<Clip, number>();
+  for (let i = 0; i < read.length; i += 18) {
+    const p = read.slice(i, i + 18);
+    const r = await askStructured(Sort, {
+      effort: "low", keep: true, maxTokens: 900, system: `You sort clips by the event they show. ${DATA}`,
+      content: `EVENTS\n${made.map((e, k) => `${k + 1}. ${e.name}: ${e.what}`).join("\n")}\n0. none of these\n\nCLIPS in filming order\n${p.map(lineOf).join("\n")}\n\nWhich event does each clip show? Answer for all ${p.length} clips.`,
+    }).catch((e) => { console.warn("free AI, sorting:", (e as Error).message); return { clips: [] }; });
+    for (const x of r.clips) { const c = p.find((k) => k.n === Math.round(x.clip)); if (c && made[Math.round(x.event) - 1]) home.set(c, Math.round(x.event) - 1); }
+  }
+  // a photo belongs to whatever was going on around it
+  for (const c of action) if (!read.includes(c)) {
+    const near = [...home.keys()].reduce<Clip | null>((m, k) => (!m || Math.abs(k.when - c.when) < Math.abs(m.when - c.when) ? k : m), null);
+    if (near && Math.abs(near.when - c.when) < 1200) home.set(c, home.get(near)!);
+  }
+  for (const c of action) { const h = home.get(c); if (h !== undefined) made[h].clips.push(c); }
+  const middle = (s: SmallScene) => s.clips[Math.floor(s.clips.length / 2)].when;
+  return made.filter((e) => e.clips.length).sort((a, b) => middle(a) - middle(b));
 }
 
 /** Everything said to the camera goes to the moment it talks about. */
@@ -142,7 +174,7 @@ export async function partsSmall(clips: Clip[], o: StoryOptions, limit: number, 
     const r = await askStructured(Bundle, {
       effort: "medium", keep: true, maxTokens: 6000,
       system: `You plan a short video series that friends and strangers will want to watch. ${DATA}`,
-      content: `${notes(o)}\nEach video is at most ${Math.round(limit)} seconds.\n\nEVENTS in order\n${events.map((e, i) => `${i + 1}. ${e.name} (${Math.round(secs(e))}s of usable footage): ${e.what}`).join("\n")}\n\nHOW MANY VIDEOS: ${how}\nPut every event in exactly one video, in the order they happened. Events next to each other, or parts of the same thing (the rounds of one contest), go together. A small event (a meal, a drive, a goodbye) joins the bigger one next to it. The first video introduces the people. The goodbye ends the last one.`,
+      content: `${notes(o)}\nEach video is at most ${Math.round(limit)} seconds.\n\nEVENTS in order\n${events.map((e, i) => `${i + 1}. ${e.name} (${Math.round(secs(e))}s of usable footage, interest ${e.interest} of 10): ${e.what}`).join("\n")}\n\nHOW MANY VIDEOS: ${how}\nPut every event in exactly one video, in the order they happened. Events next to each other, or parts of the same thing (the rounds of one contest), go together. A small event (a meal, a drive, a goodbye) joins the bigger one next to it. The first video introduces the people. The goodbye ends the last one.`,
     });
     videos = r.videos;
   }
@@ -230,7 +262,13 @@ ${DATA}`,
     content: `${notes(o)}\n\n${where}\nSCENE: ${s.name}. ${s.what}\nIt should run about ${Math.round(secs)} seconds, so pick pieces that add up to about ${Math.round(secs * 1.2)}.\n\n${text}\n\nPick the pieces in playing order.`,
   });
   const got: { x: Option; w: number }[] = [];
-  for (const p of r.picks) { const x = byId.get(p.id); if (x && !got.some((g) => g.x === x)) got.push({ x, w: p.weight }); }
+  const talked = new Set(r.picks.flatMap((p) => { const b = byId.get(p.id)?.beat; return b?.type === "talk" ? [b.clip] : []; }));
+  for (const p of r.picks) {
+    const x = byId.get(p.id), b = x?.beat;
+    // a silent bit of a clip that also plays with its sound is the same moment twice
+    if (!x || !b || got.some((g) => g.x === x) || (b.type === "visual" && (talked.has(b.clip) || got.some((g) => g.x.beat.clip === b.clip)))) continue;
+    got.push({ x, w: p.weight });
+  }
   if (!got.length) return [];
   // too long: what matters least goes first. Never the first or the last piece
   const total = () => got.reduce((t, g) => t + lasts(g.x.beat), 0);
@@ -251,23 +289,22 @@ ${DATA}`,
   return [...lead, ...blocks.sort((a, b) => a.when - b.when).flatMap((x) => x.b), ...(end?.b ?? [])];
 }
 
-/** Pictures under the talking, a meme, and a joke in words: asked for once the order is fixed. */
-async function addExtras(beats: Beat[], s: SmallScene, o: StoryOptions, told: Set<string>, missed: Set<string>) {
-  const fun = wantsFun(o.brief), memes = wantsMemes(o.brief), talks = beats.flatMap((b, i) => (b.type === "confessional" ? [i + 1] : []));
+/** Pictures under the talking go in right away; the best place for a meme comes back, so only the best ones of the whole video are used. */
+async function addExtras(beats: Beat[], s: SmallScene, o: StoryOptions, told: Set<string>): Promise<{ id: string; after: Beat; fit: number } | null> {
+  const memes = wantsMemes(o.brief), talks = beats.flatMap((b, i) => (b.type === "confessional" ? [i + 1] : []));
   const used = new Set(beats.filter((b) => b.type === "visual").map((b) => b.clip));
   const shots = s.clips.filter((c) => !isSnap(c.a) && !used.has(c)).slice(0, 36);
-  if (!talks.length && !fun) return;
+  if (!talks.length && !memes) return null;
   const free = memeGuide().split("\n").filter((l) => ![...told].some((t) => l.startsWith(t + ":")));
   const Extras = z.object({
     cutaways: z.array(z.object({ piece: z.number().describe("number of a piece told to the camera"), clip: z.number().describe("clip number of the picture that shows what they are talking about") })).describe("only where a clip really shows it"),
-    ...(memes ? { meme: z.object({ piece: z.number().describe("the piece it reacts to, 0 for no meme"), id: z.enum(["none", ...free.map((l) => l.slice(0, l.indexOf(": ")))] as [string, ...string[]]), words: z.string().describe("at most 6 words on it, about this exact moment, or empty") }) } : {}),
-    ...(fun ? { caption: z.object({ piece: z.number().describe("the piece it goes on, 0 for none"), words: z.string().describe("a dry, over-serious fact about what we see, at most 8 words. Never a repeat of what is said") }) } : {}),
+    ...(memes ? { meme: z.object({ piece: z.number().describe("the piece it reacts to, 0 for no meme"), id: z.enum(["none", ...free.map((l) => l.slice(0, l.indexOf(": ")))] as [string, ...string[]]), fit: z.number().describe("1 to 10: how surely everyone laughs because it says exactly what they were thinking. Most are a 5") }) } : {}),
   });
   const r = await askStructured(Extras, {
     effort: "medium", keep: true, maxTokens: 5000,
-    system: `You finish a scene: pictures to show while someone talks to the camera${memes ? ", one well-known meme where it says exactly what everyone is thinking" : ""}${fun ? ", one dry joke in words" : ""}. Kind humor only: never about how someone looks, never at a child, nothing in a sincere moment. ${DATA}`,
+    system: `You finish a scene: pictures to show while someone talks to the camera${memes ? ", one well-known meme where it says exactly what everyone is thinking" : ""}. Kind humor only: never about how someone looks, never at a child, nothing in a sincere moment. ${DATA}`,
     content: `${notes(o)}\n\nSCENE: ${s.name}. ${s.what}\n\nPIECES in playing order\n${beats.map((b, i) => `${i + 1}. ${b.type === "confessional" ? "TO CAMERA" : b.type === "talk" ? "TALKING" : "PICTURE"}: ${b.type === "visual" ? short(b.clip.story.summary, 120) : `"${short(said(b), 300)}"`}`).join("\n")}\n\nCLIPS that can be shown while someone talks\n${shots.map((c) => `${c.n}. ${short(c.story.summary, 110)}`).join("\n") || "none"}${memes ? `\n\nMEMES\n${free.join("\n")}` : ""}`,
-  }) as { cutaways: { piece: number; clip: number }[]; meme?: { piece: number; id: string; words: string }; caption?: { piece: number; words: string } };
+  }) as { cutaways: { piece: number; clip: number }[]; meme?: { piece: number; id: string; fit: number } };
   for (const x of r.cutaways) {
     const b = beats[Math.round(x.piece) - 1], c = shots.find((k) => k.n === Math.round(x.clip));
     if (!b || b.type !== "confessional" || !c || b.cutaways.length || b.end - b.start < 5) continue;
@@ -275,17 +312,21 @@ async function addExtras(beats: Beat[], s: SmallScene, o: StoryOptions, told: Se
     if (secs > 1.5) b.cutaways.push({ clip: c, at: 1.8, from: clamp(at - secs * 0.3, 0, c.a.duration - secs), seconds: secs, speed: 1 });
   }
   const m = r.meme, on = m && m.id !== "none" ? beats[Math.round(m.piece) - 1] : undefined;
-  if (m && on) {
+  return m && on ? { id: m.id, after: on, fit: m.fit } : null;
+}
+
+/** The funniest memes of the whole video, about one a minute, never one that this series already used. */
+async function putMemes(scenes: Scene[], ideas: { id: string; after: Beat; fit: number }[], most: number, told: Set<string>, missed: Set<string>) {
+  let n = 0;
+  for (const m of [...ideas].sort((a, b) => b.fit - a.fit)) {
+    const s = scenes.find((x) => x.beats.includes(m.after));
+    if (n >= most || m.fit < 6 || !s || told.has(m.id)) continue;
     const a = await memeAsset(m.id).catch(() => { missed.add(`the meme "${m.id}"`); return null; });
-    if (a) {
-      told.add(m.id);
-      const clip: Clip = { n: 0, a, lines: [], wordCount: 0, when: on.clip.when, sure: false, story: { kind: "visual", people: [], summary: a.name, moments: [], by: "rules" } };
-      const line = clean(m.words, 44);
-      beats.splice(beats.indexOf(on) + 1, 0, { type: "visual", clip, start: 0, end: Math.min(a.duration, 1.9), cutaways: [], speed: 1, texts: line && !/^(none|empty)$/i.test(line) ? [{ words: line, place: "meme-bottom", size: "medium", at: 0, seconds: 1.9 }] : [] });
-    }
+    if (!a) continue;
+    told.add(m.id); n++;
+    const clip: Clip = { n: 0, a, lines: [], wordCount: 0, when: m.after.clip.when, sure: false, story: { kind: "visual", people: [], summary: a.name, moments: [], by: "rules" } };
+    s.beats.splice(s.beats.indexOf(m.after) + 1, 0, { type: "visual", clip, start: 0, end: Math.min(a.duration, 1.7), cutaways: [], speed: 1 });
   }
-  const j = r.caption, under = j ? beats[Math.round(j.piece) - 1] : undefined, line = j ? clean(j.words, 60) : "";
-  if (under && line && !/^(none|empty)$/i.test(line) && lasts(under) > 2 && under.clip.n) under.texts = [...(under.texts ?? []), { words: line, place: "bottom", size: "small", at: 0.4, seconds: Math.min(3.5, lasts(under) - 0.5) }];
 }
 
 /** The families walk in, in slow motion, each with its name: built the way the notes ask, without leaving it to chance. */
@@ -294,11 +335,11 @@ function walkIns(clips: Clip[], o: StoryOptions, taglines: Map<string, string>):
   const slow = /slow[- ]?mo/i.test(o.brief ?? ""), later = /\b(?:record|add|voice ?over|send)\b[^.]{0,60}\b(?:later|afterwards?|tagline)|tagline[^.]{0,60}\b(?:later|record|not yet)/i.test(o.brief ?? "");
   const byN = new Map(clips.map((c) => [c.n, c]));
   return o.who.groups.map((g) => g.clips.flatMap((n) => byN.get(n) ?? [])).map((cs, i) => ({ g: o.who!.groups[i], cs })).filter((x) => x.cs.length).sort((a, b) => a.cs[0].when - b.cs[0].when).flatMap(({ g, cs }) => {
-    // the longest look at them; if they say their own line in it, that plays instead of a written one
-    const best = [...cs].sort((a, b) => b.a.duration - a.a.duration)[0], speed = slow ? 0.5 : 1, secs = later ? 8 : 5;
+    // a clip where they walk in, long enough to slow down; if they say their own line in it, that plays instead of a written one
+    const best = cs.find((c) => c.a.duration >= 4) ?? [...cs].sort((a, b) => b.a.duration - a.a.duration)[0], speed = slow ? 0.5 : 1, secs = later ? 8 : 5;
     const b = visualBeat(best, { visual: { min: 2, max: 4 } } as Playbook, Math.min(best.a.duration, secs * speed));
     const line = taglines.get(g.name.toLowerCase());
-    return [{ ...b, speed, ...(later ? { recordLater: `the ${g.name} family tagline` } : {}), texts: [{ words: `THE\n${g.name.toUpperCase()}S${line && !later ? `\n${line}` : ""}`, place: "family" as const, size: "big" as const, at: 0.4, seconds: Math.max(2.5, b.end - b.start) / speed - 0.6 }] }];
+    return [{ ...b, speed, ...(later ? { recordLater: `the ${g.name} family tagline` } : {}), texts: [{ words: `THE\n${famous(g.name).toUpperCase()}${line && !later ? `\n${line}` : ""}`, place: "family" as const, size: "big" as const, at: 0.4, seconds: (b.end - b.start) / speed - 0.6 }] }];
   });
 }
 
@@ -306,9 +347,10 @@ export async function planSmall(clips: Clip[], book: Playbook, o: StoryOptions, 
   let scenes = part?.scenes;
   if (!scenes) { u(0, "Working out what happened"); scenes = await eventsOf(clips, o); await giveTalks(clips, scenes, o); }
   // an hour of moments doesn't fit in three minutes: the fullest ones, each long enough to be a scene
-  const rich = (s: SmallScene) => s.clips.reduce((t, c) => t + Math.min(20, c.lines.reduce((x, l) => x + l.end - l.start, 0) + 2), 0) + 2 * s.talks.reduce((t, b) => t + lasts(b), 0);
-  const most = clamp(Math.round(target / (target <= 240 ? 40 : 75)), 1, 24);
-  const kept = new Set([...scenes].sort((a, b) => rich(b) - rich(a)).slice(0, most));
+  const rich = (s: SmallScene) => s.clips.reduce((t, c) => t + Math.min(20, c.lines.reduce((x, l) => x + l.end - l.start, 0) + 2), 0) + 2 * Math.min(60, s.talks.reduce((t, b) => t + lasts(b), 0));
+  const pull = (s: SmallScene) => Math.sqrt(rich(s)) * s.interest;
+  const most = clamp(Math.round(target / (target <= 240 ? 55 : 80)), 1, 24);
+  const kept = new Set([...scenes].sort((a, b) => pull(b) - pull(a)).slice(0, most));
   scenes = scenes.filter((s) => kept.has(s));
   if (!scenes.length) throw new Error("The free AI found nothing to build a story from");
   const people = [...new Set(scenes.flatMap((s) => s.talks.flatMap((b) => b.clip.story.people.slice(0, 1))))], families = part && part.n > 1 ? [] : (o.who?.groups.map((g) => g.name) ?? []);
@@ -318,7 +360,7 @@ export async function planSmall(clips: Clip[], book: Playbook, o: StoryOptions, 
     system: `You write the words on screen and pick the music for a ${book.name.toLowerCase()}. Plain, short, spelled exactly like the notes spell names.${wantsFun(o.brief) ? " Play it completely straight, like very serious television about very small things." : ""} The song fits what happens in the scene, not the season. ${DATA}`,
     content: `${notes(o)}\n${part ? `This is video ${part.n} of ${part.of}, "${part.name}": ${part.about}` : ""}\n\nSCENES\n${scenes.map((s, i) => `${i + 1}. ${s.name}: ${s.what}`).join("\n")}\n\nPEOPLE who talk to the camera: ${people.map((p) => { const x = scenes!.flatMap((s) => s.talks).find((b) => b.clip.story.people[0] === p); return `${p} ("${short(x ? said(x) : "", 120)}")`; }).join("; ") || "none known"}\nFAMILIES to introduce: ${families.map((f) => `${f} (${o.who!.groups.find((g) => g.name === f)!.looks})`).join("; ") || "none"}\n\nSONGS\n${songs.map((x) => `${x.id}: ${x.about}`).join("\n")}`,
   });
-  const songIds = new Set(songs.map((x) => x.id)), told = new Set<string>(), missed = new Set<string>();
+  const songIds = new Set(songs.map((x) => x.id)), told = o.told ?? new Set<string>(), missed = new Set<string>(), ideas: { id: string; after: Beat; fit: number }[] = [];
   const open = !part || part.n === 1 ? walkIns(clips, o, new Map(dress.families.map((f) => [f.name.toLowerCase().replace(/^the\s+/, ""), clean(f.tagline, 48)]))) : [];
   const body = Math.max(20, (target - open.reduce((t, b) => t + lasts(b), 0) - 5) * 0.97), weigh = scenes.map((s) => Math.sqrt(rich(s) + 5)), sum = weigh.reduce((a, b) => a + b, 0);
   const built: Scene[] = [];
@@ -329,11 +371,13 @@ export async function planSmall(clips: Clip[], book: Playbook, o: StoryOptions, 
     let beats: Beat[] = [];
     try {
       beats = await cutScene(s, secs, book, o, `Before it: ${scenes[i - 1]?.name ?? "the opening"}. After it: ${scenes[i + 1]?.name ?? "the end"}.`);
-      if (beats.length) await addExtras(beats, s, o, told, missed).catch((e) => console.warn("free AI, extras:", (e as Error).message));
+      const idea = beats.length ? await addExtras(beats, s, o, told).catch((e) => { console.warn("free AI, extras:", (e as Error).message); return null; }) : null;
+      if (idea) ideas.push(idea);
     } catch (e) { console.warn(`free AI, scene ${i + 1}:`, (e as Error).message); }
     if (!beats.length) { rough++; beats = sceneByRules(s.clips.filter((c) => !isSign(c)), s.talks.slice(0, 3), secs, book); }
     built.push({ place: `${clean(d?.card || s.name, 40)}\n${clean(d?.line || s.what, 80)}`, time: "", beats, seconds: secs, music: d && songIds.has(d.song) ? d.song : i ? "same" : "none" });
   }
+  await putMemes(built, ideas, Math.max(1, Math.round(target / 60)), told, missed);
   const coldOpen: Step[] = open;
   return {
     ...(part ? { part: { n: part.n, name: part.name } } : {}), title: o.title || clean(dress.title, 50), tagline: clean(dress.tagline, 60), titleInPicture: false,
