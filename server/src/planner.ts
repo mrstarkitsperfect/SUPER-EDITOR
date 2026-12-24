@@ -518,6 +518,7 @@ async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<s
   // scenes that act out what is said
   const there = sceneHere(tl, ctx, input.selectedItemIds.length ? (selectedRange(tl, input.selectedItemIds)?.start ?? input.playhead) + 0.02 : input.playhead);
   if (there && /\b(?:back to (?:plain|normal|the original)|plain again|undo the scene|(?:take|turn) (?:off|out) the (?:scene|effects?)|(?:remove|delete|lose) the (?:scene|effects?)|(?:take|turn) the (?:scene|effects?) off)\b/.test(p)) { plainAgain(tl, there, ctx); return ["Took the scene off. The plain shots are back."]; }
+  if (!there && /^(?:go )?back to (?:plain|normal)|^plain again/.test(p)) return ["There is no acted-out scene at this spot. Click on the one you want plain, then ask again."];
   if (/\b(?:act (?:(?:this|it|that|everything) )?out|go (?:crazy|wild|all out|nuts)|(?:more |really |super |be )creative|bring (?:this|it|that) to life|(?:another|different|new) idea|make (?:this|it|that|the edit|everything) (?:\w+ )?(?:creative|unique|crazy|insane|wild|amazing))\b/.test(p)) {
     const sel = selectedRange(tl, input.selectedItemIds), tell = input.tell ?? (() => {}), wish = p.split(" ").length > 6 ? input.prompt : undefined;
     if (sel || there) {
@@ -687,7 +688,7 @@ async function heuristic(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<Ed
   }
 
   if (!explanation.length) {
-    explanation.push("I couldn't map that request without the AI planner. Add an ANTHROPIC_API_KEY to the server for full natural-language editing, or try: \"vertical, remove pauses, punchy\", \"add text 'Tip #1' top left at 3s\", \"counter from day 0 to 100 with a flash and a louder ding\".");
+    explanation.push("I couldn't work that one out without the AI. Start the free AI (Ollama) on this computer and ask again, or try: \"vertical, remove pauses, punchy\", \"add text 'Tip #1' top left at 3s\", \"counter from day 0 to 100 with a flash and a louder ding\".");
   }
   for (const t of tl.tracks) t.items.sort((a, b) => a.start - b.start);
   if (!mainTrack(tl).items.length) explanation.push("Tip: add clips from the media bin to V1 first.");

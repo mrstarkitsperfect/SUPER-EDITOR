@@ -685,3 +685,4 @@ button.icon-only { display: inline-grid; place-items: center; padding: 6px 8px; 
   .topbar button, .topbar .button { padding-left: 9px; padding-right: 9px; }
   .topbar .cut-pick { max-width: 150px; }
 }
+.scene-panel { margin-bottom: 14px; }

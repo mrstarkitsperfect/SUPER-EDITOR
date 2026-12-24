@@ -788,7 +788,6 @@ function recount(prompt: string): StoryOptions | null {
   const { episodes: _, ...before } = last.options;
   return { ...before, ...w, ...(lengthIn(prompt) ? { seconds: lengthIn(prompt) } : {}), brief: `${before.brief ? before.brief + "\n" : ""}Asked for after seeing the first cut (this wins): ${prompt}` };
 }
-/** A finished story goes on the timeline; a series is kept side by side. */
 /** Asked for a plain edit: nothing gets acted out. */
 const PLAIN = /\b(?:plain|simple|clean|natural|no (?:effects?|scenes?|graphics)|without (?:effects?|graphics)|minimal)\b/i;
 /** The best confessional of every episode acts out what is said. */
@@ -798,6 +797,7 @@ async function enliven(r: StoryResult, said: string | undefined, u: (p: number, 
   for (const [i, tl] of all.entries()) await actOutBest(tl, ctx(), (p, m) => u((i + p) / all.length, m), { all: false, most: timelineDuration(tl) > 100 ? 2 : 1 }).catch((e) => console.warn("acting out:", (e as Error).message));
   if (k >= 0) r.timeline = structuredClone(all[k]);
 }
+/** A finished story goes on the timeline; a series is kept side by side. */
 function keepStory(r: StoryResult, mode: string, options: StoryOptions): StoryResult {
   db.lastStory = { mode, options: { ...options, memory: undefined } };
   setCuts(r.cuts, r.timeline);
