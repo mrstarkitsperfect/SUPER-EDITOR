@@ -295,8 +295,8 @@ function thingsFront(f: Frame, n: Now) {
   switch (b.thing) {
     case "rain": drops(f, n, true); return;
     case "one": case "tiny": case "big": {
-      const m = b.motion ?? "drop", s = Math.min(W, H) * (b.thing === "big" ? (tall ? 0.38 : 0.5) : b.thing === "tiny" ? 0.17 : tall ? 0.32 : 0.34), sd = side(f, s, false, !!b.words), left0 = sd.x < W / 2;
-      const at = b.thing === "big" && tall ? { x: left0 ? s * 0.44 : W - s * 0.44, y: H * 0.53 } : sd, len = p + left, cx = f.box ? f.box.x + f.box.w / 2 : W / 2, q = clamp(p / 0.4), to = left0 ? 1 : -1;
+      const m = b.motion ?? "drop", s = Math.min(W, H) * (b.thing === "big" ? (tall ? 0.33 : 0.5) : b.thing === "tiny" ? 0.17 : tall ? 0.27 : 0.34), sd = side(f, s, false, !!b.words), left0 = sd.x < W / 2;
+      const at = b.thing === "big" && tall ? { x: left0 ? s * 0.44 : W - s * 0.44, y: H * 0.56 } : sd, len = p + left, cx = f.box ? f.box.x + f.box.w / 2 : W / 2, q = clamp(p / 0.4), to = left0 ? 1 : -1;
       let ax = at.x, ay = at.y, k = 1, turn = Math.sin(f.t * 2.2) * 0.07;
       const hop = (n: number, h: number) => Math.abs(Math.sin(n * Math.PI)) * h;
       if (m === "drop") { const fall = clamp(p / 0.32), b2 = fall < 1 ? 0 : Math.sin(Math.min(Math.PI, (p - 0.32) * 11)) * Math.exp(-(p - 0.32) * 5) * s * 0.16; ay -= (1 - fall ** 2.2) * H * 0.55 + b2; turn += (1 - fall) * 0.7; }
@@ -429,7 +429,9 @@ export function drawStage(f: Frame) {
   // the camera leans in a little on every beat, the other way every time
   const z = i % 2 ? mix(1.075, 1.02, out3(n.p / 5)) : mix(1.0, 1.06, out3(n.p / 5)), cx = f.box ? f.box.x + f.box.w / 2 : W / 2, cy = f.box ? Math.min(H * 0.6, f.box.y + f.box.h * 0.3) : H * 0.45;
   const hit = n.p < 0.12 && moved ? 1.05 - (n.p / 0.12) * 0.05 : 1;
-  const close = whole && b.world === "room" ? 1 + ((b.act === "grow" ? 0.34 : i % 2 ? 0.16 : 0) * out3(n.p / 0.25)) : 1;
+  // a long moment gets a second look: closer, halfway through
+  const long = b.end - b.start, again = !whole && long > 3.2 && b.act === "none" && n.p > long / 2 ? 1.13 : 1;
+  const close = again !== 1 ? again : whole && b.world === "room" ? 1 + ((b.act === "grow" ? 0.34 : i % 2 ? 0.16 : 0) * out3(n.p / 0.25)) : 1;
   x.save(); x.translate(cx, cy); x.scale(z * hit * close, z * hit * close); x.translate(-cx, -cy);
   world(f, n);
   if (b.act === "delete" && old) deleting(f, n, () => world(f, old));
