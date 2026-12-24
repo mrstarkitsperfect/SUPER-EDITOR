@@ -77,7 +77,44 @@ export interface MediaAsset {
   meme?: boolean;
   /** What this clip is, worked out for story edits. */
   story?: ClipStory;
+  /** A piece of an edit that acts out what is said, with everything needed to change it or take it off again. */
+  design?: Design;
   createdAt: number;
+}
+
+/** What is behind the person while a beat lasts. */
+export type StageWorld = "room" | "footage" | "photo" | "wall" | "empty" | "color" | "dark" | "numbers";
+/** What happens to the person or the room. */
+export type StageAct = "none" | "delete" | "copies" | "shrink" | "grow" | "shake" | "flip" | "slices" | "vanish" | "bend" | "freeze";
+/** What else is there. */
+export type StageThing = "none" | "one" | "big" | "tiny" | "giant" | "rain" | "orbit" | "pile" | "less" | "list" | "count" | "meter" | "versus" | "phone" | "stamp" | "board";
+/** One thing that happens on a word, and lasts until the next one. */
+export interface StageBeat {
+  start: number; end: number;
+  /** The words it happens on, as they are said. */
+  on: string;
+  world: StageWorld; act: StageAct; thing: StageThing;
+  /** An emoji for the object, "" for none. */
+  object: string;
+  /** Big words on screen, and where. */
+  words: string; where: "behind" | "front";
+  voice: "loud" | "heavy" | "serif" | "tall";
+  /** Blocks of a pile, points of a list ("x " in front: crossed out), the two sides of a versus, lines of a board. */
+  items: string[];
+  from: number; to: number;
+  color: string;
+  /** The place shown: a stretch of the user's own footage, or a free photo (a file on disk) and what it shows. */
+  clip?: { assetId: string; at: number };
+  photo?: { file: string; about: string; credit?: string };
+}
+/** A stretch of an edit that acts out what is said. */
+export interface Design {
+  /** The idea in one sentence. */
+  idea: string;
+  accent: string;
+  beats: StageBeat[];
+  /** The plain cut it was made from. */
+  base: ClipItem[];
 }
 
 export type ClipKind = "confessional" | "scene" | "visual" | "unusable";
@@ -98,6 +135,8 @@ export interface ClipStory {
 
 export type Aspect = "16:9" | "9:16" | "1:1" | "4:5";
 export type CaptionStyle = "none" | "subtle" | "bold-pop" | "karaoke";
+/** How big captions are dressed: see captions.ts. Missing: yellow capitals. */
+export type CaptionLook = "box" | "accent" | "white" | "plate" | "one" | "soft";
 export type Transition = "hard-cut" | "crossfade" | "whip";
 export type Energy = "low" | "medium" | "high";
 
@@ -112,7 +151,7 @@ export interface StyleProfile {
   punchIns: { enabled: boolean; scale: number; everyNShots: number };
   color: { brightness: number; contrast: number; saturation: number; warmth: number };
   aspect: Aspect;
-  captions: { style: CaptionStyle; position: "top" | "center" | "bottom" };
+  captions: { style: CaptionStyle; position: "top" | "center" | "bottom"; look?: CaptionLook; accent?: string };
   transition: Transition;
   energy: Energy;
   /** Short human description of the style. */
@@ -331,6 +370,8 @@ export interface ClipItem extends ItemBase {
    * copy of itself. Missing: blur for upright phone video in a wide frame, otherwise fill.
    */
   fit?: "fill" | "blur";
+  /** Which part is kept when the picture is cropped: 0 = left or top, 0.5 = the middle, 1 = right or bottom. */
+  keep?: { x: number; y: number };
   /** Seconds of fade from / to black. */
   fadeIn?: number;
   fadeOut?: number;
@@ -428,6 +469,8 @@ export interface AudioSettings {
   voice: boolean;
 }
 
+export interface CaptionCue { start: number; end: number; text: string; /** The same words one by one, for captions that follow the voice. */ words?: { text: string; start: number; end: number }[] }
+
 export interface Timeline {
   /** Video tracks V1..Vn (V1 = main cut, higher tracks draw on top) then audio tracks A1..An. */
   tracks: Track[];
@@ -435,7 +478,7 @@ export interface Timeline {
   color: StyleProfile["color"];
   captions: StyleProfile["captions"];
   /** Caption cues in timeline time, generated from transcripts. */
-  captionCues?: { start: number; end: number; text: string }[];
+  captionCues?: CaptionCue[];
   appliedPresetId?: string;
   audio?: AudioSettings;
   /** How the auto edit cut V1, measured right after it ran. Compared with the approved timeline to learn the user's corrections. */
