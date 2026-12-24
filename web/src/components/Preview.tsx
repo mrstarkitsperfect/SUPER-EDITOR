@@ -1,6 +1,7 @@
 import { AudioMeter, masterBus } from './AudioMeter'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { AudioItem, AudioSettings, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
+import { captionSize, captionText, lightColour } from '../../../shared/captions'
+import type { AudioItem, AudioSettings, CaptionCue, ClipItem, ColorFix, EffectItem, MediaAsset, Position, Region, TextItem, Timeline } from '../../../shared/types'
 import { UNDER_NAME, clipFit, speedOf, textEdges } from '../../../shared/frame'
 import { textArea, textParts } from '../../../shared/textlook'
 import type { SfxInfo } from '../api'
@@ -443,12 +444,29 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
               : null,
         )}
         <RegionLayer regions={regions} drawing={drawing} onRegions={onRegions} />
-        {cue && (
+        {cue && timeline.captions.look && timeline.captions.style !== 'subtle' ? <DressedCaption cue={cue} captions={timeline.captions} t={playhead} w={frame.w} h={frame.h} /> : cue && (
           <div className={`caption caption-${timeline.captions.style} caption-${timeline.captions.position}`} style={{ fontSize: timeline.captions.style === 'subtle' ? Math.min(frame.h * 0.042, frame.w * 0.055) : Math.min(frame.h * 0.065, frame.w * 0.105) }}>
             {timeline.captions.style === 'subtle' ? cue.text : cue.text.toUpperCase()}
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+/** Big captions with the spoken word marked, sized and placed like the export (see server/src/ass.ts). */
+function DressedCaption({ cue, captions, t, w, h }: { cue: CaptionCue; captions: Timeline['captions']; t: number; w: number; h: number }) {
+  const look = captions.look!, size = captionSize(look, w, h), accent = captions.accent || '#ff5a1f', px = size.px
+  const words = cue.words?.length ? cue.words : [{ text: cue.text, start: cue.start, end: cue.end }]
+  let on = 0
+  words.forEach((x, k) => { if (t >= x.start) on = k })
+  return (
+    <div className="caption-dressed" style={{ top: size.y[captions.position] * h, fontSize: px, fontFamily: look === 'one' ? 'Anton' : 'Inter', fontWeight: look === 'one' ? 400 : look === 'soft' ? 600 : 800, WebkitTextStroke: look === 'soft' ? undefined : `${px * 0.14}px #101010`, textShadow: look === 'soft' ? `0 ${px * 0.05}px ${px * 0.12}px rgba(0,0,0,.8)` : undefined }}>
+      <span style={look === 'plate' ? { background: '#101014', padding: `${px * 0.2}px ${px * 0.24}px` } : undefined}>
+        {words.map((x, k) => (
+          <span key={k}>{k > 0 && ' '}<span style={k !== on ? undefined : look === 'box' ? { background: accent, boxShadow: `0 0 0 ${px * 0.12}px ${accent}`, color: lightColour(accent) ? '#101014' : '#fff', ...(lightColour(accent) ? { WebkitTextStroke: '0' } : {}) } : look === 'accent' || look === 'plate' || look === 'one' ? { color: accent } : undefined}>{captionText(captions, x.text)}</span></span>
+        ))}
+      </span>
     </div>
   )
 }

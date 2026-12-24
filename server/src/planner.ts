@@ -14,6 +14,8 @@ import { isKnownWord, remember } from "./learn.ts";
 import { findMeme, isMeme, memeGuide } from "./memes.ts";
 import { SOUNDTRACKS, sfxDuration, sfxIds, soundGuide } from "./sfx.ts";
 import { SONGS, songFor } from "./songs.ts";
+import { actOutBest } from "./moments.ts";
+import { actOut, plainAgain, sceneHere } from "./scene.ts";
 import { speedOf } from "../../shared/frame.ts";
 import { timeMap } from "../../shared/overlays.ts";
 import { id } from "./store.ts";
@@ -22,7 +24,7 @@ const POSITIONS = ["top-left", "top-center", "top-right", "center-left", "center
 const ANIMS = ["none", "fade", "drop-down", "slide-up", "pop", "slide-left"] as const;
 
 const Op = z.object({
-  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "add_effect", "remove_items", "set_aspect", "set_captions", "set_audio", ...HAND_OPS]),
+  op: z.enum(["apply_style", "add_text", "add_flash", "add_sfx", "add_effect", "remove_items", "set_aspect", "set_captions", "set_audio", "act_out", "plain_again", ...HAND_OPS]),
   // apply_style
   presetId: z.string().nullable().describe("apply_style: preset to start from, or null for the timeline's current settings"),
   targetShotLength: z.number().nullable(),
@@ -138,6 +140,8 @@ export interface PromptInput {
   history?: { prompt: string; explanation: string[] }[];
   /** JPEG of the frame under the playhead (or the selected clip), so Claude can see what's on screen. */
   frame?: { jpeg: Buffer; time: number };
+  /** Tells how far a long step is. */
+  tell?: (p: number, m: string) => void;
   /** What the editor has learned about this user's taste (from references and approved exports). */
   memory?: string[];
 }
@@ -240,6 +244,7 @@ All times you give refer to the timeline as listed below, before any of your cha
   - insert_meme (source: a meme id or the feeling it should have, start, duration 1.2 to 2.5, cutaway, text "top line\\nbottom line" or one bottom line or none). Pick the one that says what everyone is thinking at that moment; a cutaway over the line keeps the flow best. Memes: 
 ${memeGuide()}
   - fix_spelling (source: the wrong spelling, text: the right one): a name or word spelled wrong. Changes it everywhere: on screen, in captions, in what people say, and in later clips. Once for each wrong form that appears.
+  - act_out (start, end; text: what the user asked for in a few words, or leave it out): turns a part where someone talks into a wild scene in which everything they say really happens around them. For "be creative", "go crazy with it", "act it out", "make it look amazing", "give me another idea". Choose whole sentences, 5 to 20 seconds. plain_again (start): takes such a scene off again.
   - match_levels: every voice equally loud from clip to clip. Use it for "match the levels", "some clips are too quiet".
 - set_audio: fix the main (dialogue) audio: audioChannels ("fill right with left" = left, "fill left with right" = right, mono, swap, stereo), gainDb, normalize, denoise, voice cleanup, and for multicam mainAudioAngle (which camera or recorder track supplies the sound; angles are listed in the timeline summary).
 - Full-length podcasts: use apply_style with podcast=true. It never cuts content from the middle; it trims only dead air at the start and end and times camera switches to the speaker.
@@ -295,7 +300,8 @@ async function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx):
     const op = now ? { ...raw, start: raw.start == null ? null : now(raw.start), end: raw.end == null ? null : now(raw.end) } : raw;
     if ((HAND_OPS as readonly string[]).includes(op.op)) {
       const wrong = await handEdit(tl, op as HandEdit, ctx);
-      if (wrong) notes.push(wrong);
+      // a half-finished step next to steps that worked is the model's slip, nothing the user can answer
+      if (wrong && !(ops.length > 1 && /^(?:Tell me where|I need a start)/.test(wrong))) notes.push(wrong);
       continue;
     }
     switch (op.op) {
@@ -363,6 +369,12 @@ async function applyOps(tl: Timeline, ops: OpT[], input: PromptInput, ctx: Ctx):
       case "set_aspect":
         if (op.aspect) tl.aspect = op.aspect;
         break;
+      case "act_out": {
+        const a = op.start ?? 0, b = op.end ?? a + (op.duration ?? 15);
+        try { notes.push((await actOut(tl, a, Math.min(b, a + 40, timelineDuration(tl)), ctx, input.tell ?? (() => {}), { wish: op.text ?? undefined })).says); } catch (e) { notes.push((e as Error).message); }
+        break;
+      }
+      case "plain_again": { const s = sceneHere(tl, ctx, op.start ?? input.playhead); if (s) plainAgain(tl, s, ctx); else notes.push("There is no scene to take off there."); break; }
       case "set_audio":
         notes.push(...setAudio(tl, ctx, {
           channels: op.audioChannels ?? undefined, gainDb: op.gainDb ?? undefined, normalize: op.normalize ?? undefined,
@@ -459,9 +471,20 @@ function seconds(t: string): number | null {
   return m || sec ? (m ? Number(m[1]) * 60 : 0) + (sec ? Number(sec[1]) : 0) : null;
 }
 
+const ORDER = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
 /** The everyday hand edits, understood without AI: what to do to the shot that is selected or under the playhead. */
 async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<string[] | null> {
-  const p = input.prompt.toLowerCase().replace(/[.!?]+$/, "").trim(), v1 = mainTrack(tl).items;
+  const p = input.prompt.toLowerCase().replace(/[.!?]+$/, "").trim(), v1 = mainTrack(tl).items, lasting = /^(?:please )?(?:remember|from now on|always|never)\b/.test(p);
+  // "the last shot", "the second clip", "the song in the last scene": that one, wherever the playhead is
+  const named = lasting ? null : p.match(new RegExp(`\\b(?:the |my )?(${ORDER.join("|")}|last|final|opening|closing) (?:shot|clip|scene|part|video)\\b`));
+  if (named && v1.length) {
+    const n = /last|final|closing/.test(named[1]) ? v1.length - 1 : named[1] === "opening" ? 0 : ORDER.indexOf(named[1]);
+    if (!v1[n]) return [`There are only ${v1.length} shots in this edit.`];
+    // a place next to it ("put a meme after the third shot") starts there; anything else is about the shot itself
+    input = { ...input, selectedItemIds: [v1[n].id], playhead: v1[n].start + 0.01 };
+  }
+  // a place only someone who knows the footage can find ("the first confessional", "the part where they cook"): not a job for rules
+  else if (!lasting && aiEnabled() && /\b(?:confessional|interview|the (?:part|bit|moment|scene|clip|shot|one) (?:where|when|with|of|about|they|he|she|we)\b|when (?:he|she|they|we|i|someone)\b)/.test(p)) return null;
   const rule = /^(?:please )?(?:remember|from now on|always|never)\b/.test(p);
   if (rule) return remember([input.prompt.trim().replace(/^(?:please )?(?:remember(?: that| to)?|from now on),? /i, "")]).map((k) => `I'll remember this from now on: ${k}`).concat("It counts for the next edits.").slice(0, 2);
   const k = Math.max(v1.findIndex((i) => input.selectedItemIds.includes(i.id)), v1.findIndex((i) => input.playhead >= i.start && input.playhead < i.start + i.duration && !input.selectedItemIds.length));
@@ -476,6 +499,13 @@ async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<s
     if (tl.audio) tl.audio.normalize = true;
     return say({ op: "match_levels" }, "Matched the sound from clip to clip, so every voice plays equally loud.");
   }
+  if (/\bmemes?\b/.test(p) && /\b(?:remove|delete|lose|get rid of|no more|without|take (?:out|off|away)|take .* (?:out|off|away))\b/.test(p)) {
+    const all = tl.tracks.flatMap((t) => t.items).filter((i) => ((i.type === "clip" || i.type === "audio") && ctx.media.some((m) => m.id === i.assetId && isMeme(m))) || (i.type === "text" && i.look === "meme"));
+    const some = /\b(?:this|that)\b/.test(p) ? all.filter((i) => input.selectedItemIds.includes(i.id) || (input.playhead >= i.start - 0.3 && input.playhead < i.start + i.duration + 0.3)) : all;
+    if (!some.length) return [all.length ? "There is no meme here." : "There are no memes in this edit."];
+    removeItems(tl, some.map((i) => i.id));
+    return [some.length < all.length ? "Took that meme out." : "Took the memes out."];
+  }
   if (/\bmemes?\b/.test(p)) {
     const words = input.prompt.match(/["“]([^"”]+)["”]/)?.[1] ?? input.prompt.match(/\b(?:that says|saying|with the words)\s+(.+)$/i)?.[1];
     const which = p.replace(/["“][^"”]*["”]|\b(?:that says|saying|with the words)\b.*$/g, " ");
@@ -483,6 +513,20 @@ async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<s
     if (!mid) return ["Which meme? Name one or the feeling, like \"add a confused meme here\" or \"this is fine meme\". The Memes button shows them all."];
     const over = /\b(over|while|cut ?away|during|on top)\b/.test(p), sel = selectedRange(tl, input.selectedItemIds);
     return say({ op: "insert_meme", source: mid, start: over ? sel?.start ?? input.playhead : sel?.end ?? input.playhead, cutaway: over, text: words }, over ? "Put the meme over the picture; the sound goes on underneath." : "Dropped the meme in.");
+  }
+
+  // scenes that act out what is said
+  const there = sceneHere(tl, ctx, input.selectedItemIds.length ? (selectedRange(tl, input.selectedItemIds)?.start ?? input.playhead) + 0.02 : input.playhead);
+  if (there && /\b(?:back to (?:plain|normal|the original)|plain again|undo the scene|(?:take|turn) (?:off|out) the (?:scene|effects?)|(?:remove|delete|lose) the (?:scene|effects?)|(?:take|turn) the (?:scene|effects?) off)\b/.test(p)) { plainAgain(tl, there, ctx); return ["Took the scene off. The plain shots are back."]; }
+  if (/\b(?:act (?:(?:this|it|that|everything) )?out|go (?:crazy|wild|all out|nuts)|(?:more |really |super |be )creative|bring (?:this|it|that) to life|(?:another|different|new) idea|make (?:this|it|that|the edit|everything) (?:\w+ )?(?:creative|unique|crazy|insane|wild|amazing))\b/.test(p)) {
+    const sel = selectedRange(tl, input.selectedItemIds), tell = input.tell ?? (() => {}), wish = p.split(" ").length > 6 ? input.prompt : undefined;
+    if (sel || there) {
+      const r = sel ?? { start: there!.start, end: there!.start + there!.duration };
+      if (r.end - r.start > 40) return ["That is a long part. Pick 40 seconds or less, or ask without selecting anything and I choose the best moments."];
+      return [(await actOut(tl, r.start, r.end, ctx, tell, { wish })).says];
+    }
+    const ideas = await actOutBest(tl, ctx, tell, { wish });
+    return ideas.length ? ideas.map((i) => `Acted out: ${i}`) : ["I found nobody talking to the camera to build it around. Select a part where someone talks and ask again."];
   }
 
   const part = p.match(/(?:cut|take|remove|delete|lose|get rid of)(?: out)?(?: everything| the part| the bit| it)? (?:from|between) (.+?) (?:to|and|through|until) (.+?)(?: out)?$/);
@@ -530,17 +574,19 @@ async function spokenEdit(input: PromptInput, tl: Timeline, ctx: Ctx): Promise<s
   const whole = /\b(everything|whole|entire|all|edit|movie|pac(?:e|ing))\b/.test(p);
   if (one && !whole) {
     const times = p.match(/(\d+(?:\.\d+)?)\s*(?:x\b|times)/), pct = p.match(/(\d+)\s*(?:%|percent)/);
-    if (/slow[- ]?mo|slow (?:this|that|it|the)|slower|half speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: pct ? Number(pct[1]) / 100 : 0.5 }, "Slowed this shot down.");
+    const zoom = /\bzoom(?:ed)? out\b/.test(p) ? 1 : /\bzoom|\bcloser\b|\bpunch in\b/.test(p) ? (/little|bit|slight/.test(p) ? 1.12 : /lot|way|really|much/.test(p) ? 1.5 : 1.25) : null, also = zoom == null ? {} : { zoom }, too = zoom == null ? "" : zoom === 1 ? " and zoomed out" : " and zoomed in";
+    if (/slow[- ]?mo|slow (?:this|that|it|the)|slower|half speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: pct ? Number(pct[1]) / 100 : 0.5, ...also }, `Slowed this shot down${too}.`);
     if (/normal speed|regular speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: 1 }, "Back to normal speed.");
-    if (/speed (?:this|that|it|the)|speed up|faster|double speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: times ? Number(times[1]) : 2 }, "Sped this shot up.");
+    if (/speed (?:this|that|it|the)|speed up|faster|double speed/.test(p)) return say({ op: "set_clip", itemId: it.id, speed: times ? Number(times[1]) : 2, ...also }, `Sped this shot up${too}.`);
+    if (zoom != null && named) return say({ op: "set_clip", itemId: it.id, zoom }, zoom === 1 ? "Zoomed out on this shot." : "Zoomed in on this shot.");
     if (/\bswap\b|\bswitch\b/.test(p) && /next|previous|before|after/.test(p)) {
       const o = v1[/next|after/.test(p) ? k + 1 : k - 1];
       return o ? say({ op: "swap_items", itemId: it.id, otherId: o.id }, "Swapped the two shots.") : ["There is no shot there to swap with."];
     }
     if (/\b(?:move|put|bring|send)\b/.test(p)) {
       const to = p.match(/\b(?:to|at) (?!the )(.+)$/), t = to ? seconds(to[1]) : null;
-      if (/(?:the )?(?:start|beginning|front|very top)\b/.test(p)) return say({ op: "move_item", itemId: it.id, otherId: v1[0].id, before: true }, "Moved this shot to the start.");
-      if (/\bthe end\b/.test(p)) return say({ op: "move_item", itemId: it.id, otherId: v1[v1.length - 1].id, before: false }, "Moved this shot to the end.");
+      if (/(?:the )?(?:start|beginning|front|very top)\b/.test(p)) return k === 0 ? ["That shot is already at the start."] : say({ op: "move_item", itemId: it.id, otherId: v1[0].id, before: true }, "Moved this shot to the start.");
+      if (/\bthe end\b/.test(p)) return k === v1.length - 1 ? ["That shot is already at the end."] : say({ op: "move_item", itemId: it.id, otherId: v1[v1.length - 1].id, before: false }, "Moved this shot to the end.");
       if (/\b(?:earlier|before the (?:previous|last)|back one|up one)\b/.test(p) && v1[k - 1]) return say({ op: "move_item", itemId: it.id, otherId: v1[k - 1].id, before: true }, "Moved this shot one earlier.");
       if (/\b(?:later|after the next|forward one|down one)\b/.test(p) && v1[k + 1]) return say({ op: "move_item", itemId: it.id, otherId: v1[k + 1].id, before: false }, "Moved this shot one later.");
       if (t != null) return say({ op: "move_item", itemId: it.id, start: t }, `Moved this shot to ${t} seconds.`);

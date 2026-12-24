@@ -2,7 +2,7 @@
 // them the world changes on the word: other places, things that land, piles that shrink, a room that gets deleted.
 // What happens when is written in a list of beats (see ideas.ts); this file only knows how to draw them.
 import { createCanvas, type Canvas, type Image, type SKRSContext2D } from "@napi-rs/canvas";
-import type { StageBeat } from "../../shared/types.ts";
+import type { StageBeat, StageHand } from "../../shared/types.ts";
 
 type Ctx = SKRSContext2D;
 export interface Box { x: number; y: number; w: number; h: number }
@@ -15,7 +15,7 @@ export interface Frame {
   src: Canvas; who: Canvas | null;
   /** Where the person is in the picture, steadied over time. */
   box: Box | null;
-  accent: string; beats: StageBeat[];
+  accent: string; hand: StageHand; beats: StageBeat[];
   /** The picture for a beat's background (moving footage or a photo) and its object, when it has one. */
   place: (beat: number) => Canvas | Image | null;
   thing: (name: string) => Image | null;
@@ -84,27 +84,36 @@ function round(x: Ctx, a: number, b: number, w: number, h: number, r: number) { 
 
 /** Where the top of the head is, for words that sit behind it. */
 const crown = (f: Frame) => (f.box ? f.box.y : f.H * 0.34);
-/** Moves the person layer and the footage together. */
-function camera(f: Frame, z: number, draw: () => void) {
-  const cx = f.box ? f.box.x + f.box.w / 2 : f.W / 2, cy = f.box ? Math.min(f.H * 0.6, f.box.y + f.box.h * 0.3) : f.H * 0.45;
-  f.x.save(); f.x.translate(cx, cy); f.x.scale(z, z); f.x.translate(-cx, -cy); draw(); f.x.restore();
-}
 /** Big words behind the person's head: as big as the frame allows, with the head covering a bit of the last line. */
-function behind(f: Frame, text: string, font: string, o: { color: string; second?: string; p: number; left: number; edge?: string; glow?: string; upper?: boolean }) {
-  const { x, W, H } = f, top = H * (W < H ? 0.075 : 0.05), head = crown(f);
+function behind(f: Frame, text: string, font: string, o: { color: string; second?: string; p: number; left: number }) {
+  const { x, W, H, hand } = f, top = H * (W < H ? 0.075 : 0.05), head = crown(f), look = hand.words;
   const room = clamp(head - top + H * 0.075, H * 0.2, H * (W < H ? 0.4 : 0.6));
-  const b = block(x, o.upper === false ? text : text.toUpperCase(), font, W * 0.93, room, { lines: W < H ? 4 : 3, gap: 0.1 });
-  const y = Math.max(top, Math.min(head + H * 0.055 - b.h, top + (room - b.h) * 0.7));
-  put(x, b, W / 2, y, (l, lx, ly, i) => {
-    const p = out3((o.p - i * 0.09) / 0.4), a = Math.min(p, clamp(o.left / 0.2));
-    if (a <= 0) return;
-    x.save(); x.globalAlpha = a; x.beginPath(); x.rect(0, ly - b.px * (b.cap + 0.13), W, b.px * (b.cap + 0.3)); if (p < 1) x.clip();
-    x.translate(0, (1 - p) * b.px);
-    if (o.glow) { x.shadowColor = o.glow; x.shadowBlur = b.px * 0.32; }
-    x.fillStyle = o.second && i === b.lines.length - 1 ? o.second : o.color;
-    if (o.edge) { x.strokeStyle = o.edge; x.lineWidth = Math.max(3, b.px * 0.022); x.lineJoin = "round"; x.strokeText(l, lx, ly); if (o.glow) x.strokeText(l, lx, ly); } else x.fillText(l, lx, ly);
+  const b = block(x, look === "bars" && font === FONT.heavy ? text : text.toUpperCase(), font, W * (look === "tilt" ? 0.86 : look === "bars" ? 0.84 : 0.93), room, { lines: W < H ? 4 : 3, gap: look === "bars" ? 0.3 : 0.1 });
+  const y = Math.max(top, Math.min(head + H * 0.055 - b.h, top + (room - b.h) * 0.7)), leave = clamp(o.left / 0.2);
+  x.save();
+  if (look === "tilt") { x.translate(W / 2, y + b.h / 2); x.rotate(hand.seed % 2 ? -0.09 : 0.09); x.translate(-W / 2, -y - b.h / 2); }
+  put(x, b, W / 2, y, (l, lx0, ly, i) => {
+    const q = (o.p - i * 0.09) / 0.4, p = out3(q), color = o.second && i === b.lines.length - 1 ? o.second : o.color; if (q <= 0) return;
+    // "steps": every line starts further along than the one above
+    const wide = x.measureText(l).width, lx = look === "steps" ? mix(W * 0.035 + wide / 2, W * 0.965 - wide / 2, b.lines.length > 1 ? i / (b.lines.length - 1) : 0.5) : lx0;
+    x.save(); x.globalAlpha = leave * (hand.enter === "flicker" && q < 1 ? (Math.floor(q * 9) % 2 ? 0.25 : 1) : Math.min(1, p * 1.6));
+    if (hand.enter === "rise") { x.beginPath(); x.rect(-W, ly - b.px * (b.cap + 0.13), W * 3, b.px * (b.cap + 0.3)); if (p < 1) x.clip(); x.translate(0, (1 - p) * b.px); }
+    if (hand.enter === "drop") x.translate(0, (back(q) - 1) * H * 0.16);
+    if (hand.enter === "slide") x.translate((i % 2 ? 1 : -1) * (1 - p) * W, 0);
+    if (hand.enter === "slam") { const z = mix(1.9, 1, p); x.translate(lx, ly - (b.px * b.cap) / 2); x.scale(z, z); x.translate(-lx, -ly + (b.px * b.cap) / 2); }
+    const shown = hand.enter === "letters" ? l.slice(0, Math.ceil(l.length * clamp(q * 1.1))) : l;
+    if (hand.enter === "letters") x.textAlign = "left";
+    const at = hand.enter === "letters" ? lx - wide / 2 : lx;
+    if (look === "outline" && i !== b.lines.length - 1) { x.strokeStyle = color; x.lineWidth = Math.max(4, b.px * 0.028); x.lineJoin = "round"; x.strokeText(shown, at, ly); }
+    else if (look === "bars") { const m = b.px * 0.13; x.fillStyle = i % 2 ? hand.edge : color; x.fillRect(lx - wide / 2 - m, ly - b.px * (b.cap + 0.1), (wide + m * 2) * p, b.px * (b.cap + 0.2)); x.fillStyle = ink(i % 2 ? hand.edge : color); x.fillText(shown, at, ly); }
+    else {
+      // "echo": the line trails off behind itself
+      if (look === "echo") for (let k = 3; k >= 1; k--) { x.save(); x.globalAlpha *= 0.42 - k * 0.09; x.strokeStyle = color; x.lineWidth = Math.max(2, b.px * 0.014); x.strokeText(shown, at + k * b.px * 0.07 * p * (hand.seed % 2 ? 1 : -1), ly - k * b.px * 0.07 * p); x.restore(); }
+      x.fillStyle = color; x.fillText(shown, at, ly);
+    }
     x.restore();
   });
+  x.restore();
 }
 /** The shape of the person in one colour. */
 function shape(f: Frame, who: Canvas, color: string, key: string): Canvas {
@@ -113,7 +122,7 @@ function shape(f: Frame, who: Canvas, color: string, key: string): Canvas {
   return x.canvas as Canvas;
 }
 /** The person as a sticker: a thick white edge all around and a soft shadow. */
-function sticker(f: Frame, edge = 12, color = "#ffffff") {
+function sticker(f: Frame, edge = 12, color = f.hand.edge) {
   const { x, W, H } = f; if (!f.who) return;
   const s = shape(f, f.who, color, "sticker"), e = edge * (Math.min(W, H) / 1080);
   x.save(); x.globalAlpha = 0.28; x.filter = `blur(${e * 1.4}px)`; x.drawImage(shape(f, f.who, "#000000", "drop"), e, e * 1.6, W, H); x.restore();
@@ -145,8 +154,7 @@ function world(f: Frame, n: Now) {
   if (b.world === "empty") { x.drawImage(checker(W, H, 34 * u), 0, 0); return; }
   if (b.world === "color") {
     x.fillStyle = b.color || f.accent; x.fillRect(0, 0, W, H);
-    // slow rays, so the flat colour is alive
-    x.save(); x.translate(W / 2, H * 0.55); x.rotate(f.t * 0.12); x.fillStyle = tint(light(b.color || f.accent) ? "#ffffff" : "#ffffff", 0.13); for (let k = 0; k < 12; k++) { x.rotate(Math.PI / 6); x.beginPath(); x.moveTo(0, 0); x.lineTo(-W * 0.2, -H * 1.3); x.lineTo(W * 0.2, -H * 1.3); x.fill(); } x.restore();
+    pattern(f); // so the flat colour is alive
     return;
   }
   if (b.world === "dark") {
@@ -165,6 +173,20 @@ function world(f: Frame, n: Now) {
   // footage or a photo: another place, toned a little so the person and the words stay in front
   x.save(); if (b.world === "photo") x.filter = "saturate(1.15) contrast(1.06)"; fill(x, pic!, { x: 0, y: 0, w: W, h: H }, p, i); x.restore();
   const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, `rgba(0,0,0,${b.words ? 0.5 : 0.18})`); g.addColorStop(0.5, "rgba(0,0,0,.12)"); g.addColorStop(1, "rgba(0,0,0,.42)"); x.fillStyle = g; x.fillRect(0, 0, W, H);
+}
+
+/** What moves in a flat colour. */
+function pattern(f: Frame) {
+  const { x, W, H, t } = f, big = Math.max(W, H), u = unit(f); x.save(); x.fillStyle = x.strokeStyle = "rgba(255,255,255,.14)";
+  switch (f.hand.pattern) {
+    case "rays": x.translate(W / 2, H * 0.55); x.rotate(t * 0.12); for (let k = 0; k < 12; k++) { x.rotate(Math.PI / 6); x.beginPath(); x.moveTo(0, 0); x.lineTo(-W * 0.2, -H * 1.3); x.lineTo(W * 0.2, -H * 1.3); x.fill(); } break;
+    case "dots": { const q = 92 * u, o = (t * 40 * u) % (q * 2); for (let r = -2; r * q < H + q; r++) for (let c = -1; c * q < W + q; c++) { const s = 0.12 + 0.3 * clamp((r * q) / H); x.beginPath(); x.arc(c * q + (r % 2 ? q / 2 : 0), r * q + o, q * s, 0, 7); x.fill(); } break; }
+    case "stripes": { const q = 120 * u, o = (t * 90 * u) % (q * 2); x.translate(W / 2, H / 2); x.rotate(-0.6); for (let k = -big; k < big; k += q * 2) x.fillRect(-big, k + o, big * 2, q); break; }
+    case "grid": { const q = 108 * u, o = (t * 50 * u) % q; x.lineWidth = 4 * u; x.beginPath(); for (let k = -q; k < big + q; k += q) { x.moveTo(k + o, 0); x.lineTo(k + o, H); x.moveTo(0, k + o); x.lineTo(W, k + o); } x.stroke(); break; }
+    case "waves": for (let k = 0; k < 9; k++) { const y = (k / 8) * H; x.beginPath(); x.moveTo(0, y); for (let a = 0; a <= W; a += W / 24) x.lineTo(a, y + Math.sin(a / (W * 0.13) + t * 1.8 + k) * 34 * u); x.lineTo(W, y + H * 0.055); for (let a = W; a >= 0; a -= W / 24) x.lineTo(a, y + H * 0.055 + Math.sin(a / (W * 0.13) + t * 1.8 + k) * 34 * u); x.fill(); } break;
+    case "rings": x.lineWidth = 60 * u; for (let k = 0; k < 9; k++) { const a = ((k + (t * 0.5) % 1) * big) / 8; x.beginPath(); x.arc(f.box ? f.box.x + f.box.w / 2 : W / 2, H * 0.5, a, 0, 7); x.stroke(); } break;
+  }
+  x.restore();
 }
 
 /** The picture made of live digits. */
@@ -271,8 +293,23 @@ function thingsFront(f: Frame, n: Now) {
   switch (b.thing) {
     case "rain": drops(f, n, true); return;
     case "one": case "tiny": case "big": {
-      const s = Math.min(W, H) * (b.thing === "big" ? (tall ? 0.38 : 0.5) : b.thing === "tiny" ? 0.17 : 0.36), sd = side(f, s, i % 2 === 1 && !f.box), at = b.thing === "big" && tall ? { x: sd.x < W / 2 ? s * 0.44 : W - s * 0.44, y: H * 0.53 } : sd, fall = clamp(p / 0.32), hop = fall < 1 ? 0 : Math.sin(Math.min(Math.PI, (p - 0.32) * 11)) * Math.exp(-(p - 0.32) * 5) * s * 0.16;
-      x.save(); x.globalAlpha = gone; pictureOf(f, b.object, at.x, at.y - (1 - fall ** 2.2) * H * 0.55 - hop, s, Math.sin(f.t * 2.2) * 0.07 + (1 - fall) * 0.7); x.restore();
+      const m = b.motion ?? "drop", s = Math.min(W, H) * (b.thing === "big" ? (tall ? 0.38 : 0.5) : b.thing === "tiny" ? 0.17 : tall ? 0.32 : 0.34), sd = side(f, s), left0 = sd.x < W / 2;
+      const at = b.thing === "big" && tall ? { x: left0 ? s * 0.44 : W - s * 0.44, y: H * 0.53 } : sd, len = p + left, cx = f.box ? f.box.x + f.box.w / 2 : W / 2, q = clamp(p / 0.4), to = left0 ? 1 : -1;
+      let ax = at.x, ay = at.y, k = 1, turn = Math.sin(f.t * 2.2) * 0.07;
+      const hop = (n: number, h: number) => Math.abs(Math.sin(n * Math.PI)) * h;
+      if (m === "drop") { const fall = clamp(p / 0.32), b2 = fall < 1 ? 0 : Math.sin(Math.min(Math.PI, (p - 0.32) * 11)) * Math.exp(-(p - 0.32) * 5) * s * 0.16; ay -= (1 - fall ** 2.2) * H * 0.55 + b2; turn += (1 - fall) * 0.7; }
+      if (m === "rise") { ay += (1 - back(q)) * H * 0.5; }
+      if (m === "cross") { const g = p / len; ax = mix(-s * 0.6, W + s * 0.6, left0 ? g : 1 - g); ay = Math.max(s * 0.55, crown(f) - s * 0.2) - hop(g * 2, H * 0.05); turn = (left0 ? 1 : -1) * g * 5; }
+      if (m === "bounce") { ay += H * 0.1 - hop(p * 1.7, H * 0.2) + (1 - out3(q)) * H * 0.3; k = 1 + 0.06 * Math.cos(p * 1.7 * Math.PI * 2); }
+      if (m === "swing") { const L = H * 0.42; ax = at.x + Math.sin(f.t * 2.6) * L * 0.2; ay = at.y - (1 - Math.cos(Math.sin(f.t * 2.6) * 0.2)) * L - (1 - out3(q)) * H * 0.6; turn = -Math.sin(f.t * 2.6) * 0.3; x.save(); x.globalAlpha = gone; x.strokeStyle = "rgba(255,255,255,.75)"; x.lineWidth = 5 * u; x.beginPath(); x.moveTo(at.x, -20); x.lineTo(ax, ay - s * 0.35); x.stroke(); x.restore(); }
+      if (m === "swell") k = mix(0.25, 1.35, inOut(p / (len * 0.8)));
+      if (m === "wither") { k = mix(1.25, 0.18, inOut(p / (len * 0.85))) * back(p / 0.25); turn += Math.sin(f.t * 40) * 0.03; }
+      if (m === "chase") { const g = (p * 0.55) % 1; ax = mix(-s, W + s, g); ay = H * (tall ? 0.6 : 0.7) - hop(p * 2.6, H * 0.04); turn = Math.sin(p * 16) * 0.12; }
+      if (m === "hat") { ax = cx; ay = crown(f) - s * 0.2 - (1 - back(q)) * H * 0.35; turn = Math.sin(f.t * 3) * 0.05; }
+      if (m === "spin") { k = back(q); turn = f.t * 4.2; }
+      if (m === "hit") { const g = clamp(p / 0.22); ax = g < 1 ? mix(left0 ? -s : W + s, cx - to * W * 0.16, g ** 2) : cx - to * W * 0.16 - to * out3((p - 0.22) / 0.5) * W * 0.18; ay = crown(f) + H * 0.07 + (g < 1 ? 0 : (clamp((p - 0.22) / 0.9) ** 2) * H * 0.7); turn = p * 7; }
+      if (m === "peek") { ax = left0 ? -s * 0.7 + out3(q) * s * 0.95 : W + s * 0.7 - out3(q) * s * 0.95; ay = H * 0.42 + Math.sin(f.t * 2.4) * H * 0.012; turn = to * 0.25; }
+      x.save(); x.globalAlpha = gone; pictureOf(f, b.object, ax, ay, s * k, turn); x.restore();
       return;
     }
     case "orbit": {
@@ -360,6 +397,21 @@ function deleteTools(f: Frame, n: Now) {
   const kw = 330 * u, kh = 122 * u, down = p > hit - 0.08 && p < hit + 0.1 ? 12 * u : 0, kx = W / 2 - kw / 2, ky = (W < H ? H * 0.16 : H * 0.72) + (1 - out3(p / 0.25)) * H * (W < H ? -0.3 : 0.35); x.globalAlpha = a; x.shadowColor = "rgba(0,0,0,.45)"; x.shadowBlur = 30 * u; x.fillStyle = "#b9bcc4"; round(x, kx, ky + 14 * u, kw, kh, 24 * u); x.fill(); x.shadowColor = "transparent"; x.fillStyle = "#f4f5f7"; round(x, kx, ky + down, kw, kh, 24 * u); x.fill(); x.fillStyle = "#33353d"; x.font = `${46 * u}px "${FONT.plain}"`; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText("delete", W / 2, ky + down + kh / 2); x.restore();
 }
 
+/** One place turns into the next: draws what is still left of the old one. */
+function turning(f: Frame, i: number, p: number, before: () => void) {
+  const { x, W, H, hand } = f, q = inOut(p), d = (i + hand.seed) % 2 ? 1 : -1; x.save(); x.beginPath();
+  switch (hand.cut) {
+    case "wipe": x.rect(d > 0 ? W * q : 0, 0, W * (1 - q), H); x.clip(); before(); break;
+    case "circle": { const r = Math.hypot(W, H) * 0.6 * q; x.rect(0, 0, W, H); x.arc(f.box ? f.box.x + f.box.w / 2 : W / 2, H * 0.45, r, 0, Math.PI * 2, true); x.clip("evenodd"); before(); break; }
+    case "strips": for (let k = 0; k < 8; k++) { const h = H * (1 - clamp(q * 1.7 - k * 0.1)); x.rect((k * W) / 8, d > 0 ? H - h : 0, W / 8 + 1, h); } x.clip(); before(); break;
+    case "push": x.translate(d * W * q, 0); x.rect(0, 0, W, H); x.clip(); before(); break;
+    case "blocks": { const g = W / 6; for (let r = 0; r * g < H; r++) for (let c = 0; c < 6; c++) if (rnd(r * 19 + c * 7 + i) > q) x.rect(c * g, r * g, g + 1, g + 1); x.clip(); before(); break; }
+    case "tear": { const e = (k: number) => W * (d > 0 ? q * 1.15 - 0.1 : 1.1 - q * 1.15) + (rnd(k + i * 5) - 0.5) * W * 0.09; x.moveTo(d > 0 ? W * 1.2 : -W * 0.2, 0); for (let k = 0; k <= 26; k++) x.lineTo(e(k), (k / 26) * H); x.lineTo(d > 0 ? W * 1.2 : -W * 0.2, H); x.closePath(); x.save(); x.clip(); before(); x.restore(); x.beginPath(); for (let k = 0; k <= 26; k++) x.lineTo(e(k), (k / 26) * H); x.strokeStyle = "#ffffff"; x.lineWidth = 16 * unit(f); x.stroke(); break; }
+    case "zoom": x.globalAlpha = 1 - q; x.translate(W / 2, H / 2); x.scale(1 + q * 0.8, 1 + q * 0.8); x.translate(-W / 2, -H / 2); before(); break;
+  }
+  x.restore();
+}
+
 // ---------- one frame ----------
 
 export function drawStage(f: Frame) {
@@ -374,9 +426,8 @@ export function drawStage(f: Frame) {
   x.save(); x.translate(cx, cy); x.scale(z * hit, z * hit); x.translate(-cx, -cy);
   world(f, n);
   if (b.act === "delete" && old) deleting(f, n, () => world(f, old));
-  else if (moved && n.p < 0.2 && old) {
-    // the new place wipes in from the side the last one didn't
-    const q = inOut(n.p / 0.2), d = i % 2 ? 1 : -1; x.save(); x.beginPath(); x.rect(d > 0 ? W * q : 0, 0, W * (1 - q), H); x.clip(); world(f, old); x.restore();
+  else if (moved && n.p < 0.24 && old) {
+    turning(f, i, n.p / 0.24, () => world(f, old));
   }
   if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent)); behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left }); }
   thingsBehind(f, n);

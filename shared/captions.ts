@@ -22,3 +22,10 @@ export function groupWords(words: { text: string; start: number; end: number }[]
   flush();
   return cues;
 }
+
+/** Where dressed captions sit and how big they are: height of the middle as a share of the frame. Low enough to leave the face free, high enough for the buttons of social apps. */
+export const captionSize = (look: CaptionLook, W: number, H: number) => ({
+  px: look === "one" ? Math.min(H * 0.1, W * 0.17) : Math.min(H * 0.058, W * 0.072),
+  y: { top: 0.14, center: 0.6, bottom: W < H ? 0.78 : 0.88 },
+});
+export const lightColour = (hex: string) => { const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)); return v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11 > 165; };

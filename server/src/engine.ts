@@ -1,5 +1,6 @@
 // Deterministic edit engine: everything the AI decides is expressed as parameters
 // or operations that this module applies to the timeline.
+import { groupWords as captionGroups } from "../../shared/captions.ts";
 import { angleClips, clipAt, flatClips, groupWords, isVideo, mainAngleOf } from "./angles.ts";
 import { DEFAULT_DNA, audioHits, dnaFromTimeline, flowCut, sourceSilences, sourceWords, speakerAngle } from "./editor.ts";
 import type {
@@ -156,21 +157,7 @@ export function timelineWords(tl: Timeline, ctx: Ctx) {
 }
 
 export function buildCaptionCues(tl: Timeline, ctx: Ctx) {
-  const words = timelineWords(tl, ctx);
-  const cues: { start: number; end: number; text: string }[] = [];
-  const maxWords = tl.captions.style === "bold-pop" || tl.captions.style === "karaoke" ? 3 : 7;
-  let cur: typeof words = [];
-  const flush = () => {
-    if (!cur.length) return;
-    cues.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map((w) => w.text).join(" ").trim() });
-    cur = [];
-  };
-  for (const w of words) {
-    if (cur.length && (cur.length >= maxWords || w.start - cur[cur.length - 1].end > 0.6 || /[.!?]$/.test(cur[cur.length - 1].text))) flush();
-    cur.push(w);
-  }
-  flush();
-  tl.captionCues = cues;
+  tl.captionCues = captionGroups(timelineWords(tl, ctx), tl.captions);
 }
 
 /** Re-lay out V1 items back to back (ripple). Other tracks keep their positions. */

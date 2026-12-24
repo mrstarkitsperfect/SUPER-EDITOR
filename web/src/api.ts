@@ -120,6 +120,11 @@ export const api = {
   approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
   setMemory: (change: { memory?: string[]; told?: string[] }) => req<Learnings>('PUT', '/api/learn/memory', change),
   recognize: () => req<Recognized>('GET', '/api/recognize'),
+  /** Acts out what is said in one part, thinks of something else, or puts the plain shots back. */
+  scene: (body: { timeline: Timeline; start: number; end: number; wish?: string; plain?: boolean }) => req<{ jobId: string }>('POST', '/api/scene', body),
+  /** Finishes the found clips as shorts, each with its own idea. */
+  makeClips: (body: { assetId: string; clips: ClipSuggestion[]; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips/make', body),
+  exportAll: (timeline: Timeline) => req<{ jobId: string }>('POST', '/api/export/all', { timeline }),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
   exportVideo: (timeline: Timeline, height = 1080) => req<{ jobId: string }>('POST', '/api/export', { timeline, height }),
   exports: () => req<{ name: string; url: string }[]>('GET', '/api/exports'),

@@ -146,6 +146,8 @@ h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: v
 .caption-top { top: 12%; }
 .caption-center { top: 58%; }
 .caption-bold-pop, .caption-karaoke { color: #ffe14d; }
+.caption-dressed { position: absolute; left: 4%; right: 4%; transform: translateY(-50%); text-align: center; line-height: 1.25; color: #fff; pointer-events: none; paint-order: stroke fill; }
+.caption-dressed span span span { position: relative; paint-order: stroke fill; }
 .caption-subtle { color: #fff; font-weight: 600; -webkit-text-stroke: .05em #000; }
 .transport { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; }
 .transport .play { width: 38px; height: 38px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); border: none; font-weight: 800; }

@@ -71,9 +71,21 @@ export const SONGS: Song[] = [
 ];
 export const songUrl = (s: Song) => `${FROM}/${s.file.split("/").map(encodeURIComponent).join("/")}`;
 
+/** How people ask for a mood, with the songs that have it, best first. */
+const MOODS: [RegExp, string[]][] = [
+  [/\bcalm|chill|relax|soft|gentle|mellow|slower|quieter|peaceful/i, ["be-chillin", "landras-dream", "slice-of-life", "shining-stars"]],
+  [/\bhype|energetic|upbeat|faster|exciting|pump/i, ["funshine", "gotta-keep-on-movin", "goodnightmare", "hold-on-a-sec"]],
+  [/\bfunny|silly|goofy|playful|comedy/i, ["going-bananas", "attic-secrets", "wakka-wakka", "busybody"]],
+  [/\bspooky|scary|creepy|horror/i, ["footsteps-in-the-attic", "creepy-hallow", "horror-suspense"]],
+  [/\bsad|emotional|touching/i, ["nostalgic-piano", "piano-magic-motive", "shining-stars"]],
+  [/\btense|suspense|dramatic|intense|drama\b/i, ["the-drama", "guerilla-tactics", "sun-up-gunned-down"]],
+  [/\bepic|big|grand|heroic/i, ["new-hero-in-town", "strength-of-the-titans", "kings-trailer"]],
+];
 /** The song for a scene when nobody read its mood: the one whose words turn up most, or an easy groove. */
 export function songFor(text: string, taken: Set<string>, asked = false): string {
   let best = "patron-saint-of-heists", top = 0;
+  const mood = asked ? MOODS.find(([say]) => say.test(text))?.[1].find((m) => !taken.has(m) && SONGS.some((s) => s.id === m)) : null;
+  if (mood) return mood;
   const said = new Set((text.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !/^(some|something|change|swap|replace|switch|music|songs?|track|beat|with|that|this|here|under|over|more|into|different|another)$/.test(w)));
   for (const s of SONGS) {
     // the words that call for it count most, then, when a person asked, the words that describe it ("something spooky")

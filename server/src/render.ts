@@ -87,7 +87,7 @@ export function sliceTimeline(tl: Timeline, from: number, to: number): Timeline 
   return {
     ...tl,
     tracks: tl.tracks.map((t) => ({ ...t, items: t.items.flatMap(cut) })),
-    captionCues: tl.captionCues?.filter((c) => c.start < to && c.end > from).map((c) => ({ ...c, start: Math.max(0, c.start - from), end: Math.min(to, c.end) - from })),
+    captionCues: tl.captionCues?.filter((c) => c.start < to && c.end > from).map((c) => ({ ...c, start: Math.max(0, c.start - from), end: Math.min(to, c.end) - from, ...(c.words ? { words: c.words.map((w) => ({ ...w, start: w.start - from, end: w.end - from })) } : {}) })),
   };
 }
 
@@ -286,7 +286,7 @@ async function renderPiece(
   const local: Timeline = {
     ...tl,
     tracks: tl.tracks.map((t) => ({ ...t, items: t.id === "V1" ? [] : t.items.filter((i) => ids.has(i.id)).map((i) => ({ ...i, start: i.start + shift })) })),
-    captionCues: cues.map((c) => ({ ...c, start: c.start + shift, end: c.end + shift })),
+    captionCues: cues.map((c) => ({ ...c, start: c.start + shift, end: c.end + shift, ...(c.words ? { words: c.words.map((w) => ({ ...w, start: w.start + shift, end: w.end + shift })) } : {}) })),
   };
   // words sit on the real picture, which only the whole edit knows (a title can run over several shots)
   const areas = new Map(tl.tracks.flatMap((t) => t.items).filter((i): i is TextItem => i.type === "text" && ids.has(i.id)).map((i) => [i.id, textArea(i, tl, (c) => resolveSource(c, c.srcIn, ctx)?.asset, W / H)]));

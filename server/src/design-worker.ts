@@ -5,13 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { createCanvas, GlobalFonts, loadImage, type Canvas, type Image } from "@napi-rs/canvas";
 import * as ort from "onnxruntime-node";
-import type { StageBeat } from "../../shared/types.ts";
+import type { StageBeat, StageHand } from "../../shared/types.ts";
 import { drawStage, type Box } from "./stage.ts";
 
 export interface DesignJob {
   input: string; output: string; ffmpeg: string; fonts: string; model: string | null;
   W: number; H: number; fps: number; fpsExpr: string; seconds: number;
-  accent: string; beats: StageBeat[];
+  accent: string; hand: StageHand; beats: StageBeat[];
   /** For beats that show other footage: the file, where to start, and filters that make it look right. */
   clips: Record<number, { file: string; at: number; filter?: string }>;
   /** Pictures of the objects, by emoji. */
@@ -139,7 +139,7 @@ async function draw(s: Step) {
     let who: Canvas | null = null;
     if (s.mask) { who = whoC; cutOut(srcC, s.mask, who); }
     ox.reset(); ox.save();
-    drawStage({ x: ox, W, H, t, src: srcC, who, box: who ? box : null, accent: job.accent, beats: job.beats, place: (k) => photos.get(k) ?? places.get(k)?.c ?? null, thing: (e) => things.get(e) ?? null });
+    drawStage({ x: ox, W, H, t, src: srcC, who, box: who ? box : null, accent: job.accent, hand: job.hand, beats: job.beats, place: (k) => photos.get(k) ?? places.get(k)?.c ?? null, thing: (e) => things.get(e) ?? null });
     ox.restore();
     if (stills) fs.writeFileSync(`${job.output}-${stills.indexOf(i)}.jpg`, out.toBuffer("image/jpeg", 88));
     if (enc) { const d = Buffer.from(out.data()); if (!enc.stdin!.write(d)) await new Promise((ok) => enc.stdin!.once("drain", ok)); }

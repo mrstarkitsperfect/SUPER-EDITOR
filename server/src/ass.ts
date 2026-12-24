@@ -3,7 +3,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Position, Region, TextItem, Timeline } from "../../shared/types.ts";
+import type { CaptionLook, Position, Region, TextItem, Timeline } from "../../shared/types.ts";
+import { captionSize, captionText, lightColour } from "../../shared/captions.ts";
 import { UNDER_NAME, textEdges } from "../../shared/frame.ts";
 import { partHeight, textParts } from "../../shared/textlook.ts";
 
@@ -137,10 +138,30 @@ function textEvents(it: TextItem, W: number, H: number, layer: number, area: Reg
   return out.filter(Boolean);
 }
 
+/** Big captions with the spoken word marked. Every word is its own event, so the mark follows the voice. */
+function dressedCaptions(tl: Timeline, W: number, H: number, look: CaptionLook): string[] {
+  const { position } = tl.captions, s = captionSize(look, W, H), px = s.px, y = Math.round(H * s.y[position]), accent = tl.captions.accent || "#ff5a1f", out: string[] = [];
+  const at = `\\an5\\pos(${Math.round(W / 2)},${y})\\fs${Math.round(px * EM)}\\fn${look === "one" ? "Anton" : look === "soft" ? "Inter SemiBold" : "Inter ExtraBold"}`;
+  const shown = (t: string) => clean(captionText(tl.captions, t));
+  for (const c of tl.captionCues ?? []) {
+    const words = c.words?.length ? c.words : [{ text: c.text, start: c.start, end: c.end }], ev = (layer: number, a: number, b: number, body: string) => { if (b - a > 0.005) out.push(`Dialogue: ${layer},${stamp(a)},${stamp(b)},${body}`); };
+    const whole = words.map((w) => shown(w.text)).join(" ");
+    if (look === "plate") ev(499, c.start, c.end, `Plate,,0,0,0,,{${at}\\1a&HFF&\\3c&H141010&\\bord${(px * 0.24).toFixed(1)}\\shad0}${whole}`);
+    words.forEach((w, k) => {
+      const a = k ? w.start : c.start, b = k + 1 < words.length ? words[k + 1].start : c.end;
+      if (look === "box") ev(499, a, b, `Plate,,0,0,0,,{${at}\\1a&HFF&\\3c${colour(accent)}\\bord${(px * 0.17).toFixed(1)}\\shad0}${words.map((v, j) => `{\\3a&H${j === k ? "00" : "FF"}&}${shown(v.text)}`).join(" ")}`);
+      const lit = look === "accent" || look === "plate" || look === "one", tone = look === "box" && lightColour(accent);
+      ev(500, a, b, `Text,,0,0,0,,{${at}\\1c&HFFFFFF&\\bord${look === "soft" ? 0 : (px * 0.07).toFixed(1)}\\shad${look === "soft" ? (px * 0.05).toFixed(1) : 0}${look === "one" ? "\\fscx70\\fscy70\\t(0,90,\\fscx100\\fscy100)" : ""}}${words.map((v, j) => `{\\1c${j === k && lit ? colour(accent) : j === k && tone ? "&H141010&\\bord0" : `&HFFFFFF&${tone ? `\\bord${(px * 0.07).toFixed(1)}` : ""}`}}${shown(v.text)}`).join(" ")}`);
+    });
+  }
+  return out;
+}
+
 function captionEvents(tl: Timeline, W: number, H: number): string[] {
   const { style, position } = tl.captions;
   if (style === "none" || !tl.captionCues?.length) return [];
-  const big = style !== "subtle";
+  const big = style !== "subtle", look = tl.captions.look;
+  if (big && look) return dressedCaptions(tl, W, H, look);
   // vertical video is narrow: keep big captions to a size that fits a few words
   const px = Math.round(big ? Math.min(H * 0.065, W * 0.105) : Math.min(H * 0.042, W * 0.055));
   const an = position === "bottom" ? 2 : 8;

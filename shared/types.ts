@@ -88,6 +88,20 @@ export type StageWorld = "room" | "footage" | "photo" | "wall" | "empty" | "colo
 export type StageAct = "none" | "delete" | "copies" | "shrink" | "grow" | "shake" | "flip" | "slices" | "vanish" | "bend" | "freeze";
 /** What else is there. */
 export type StageThing = "none" | "one" | "big" | "tiny" | "giant" | "rain" | "orbit" | "pile" | "less" | "list" | "count" | "meter" | "versus" | "phone" | "stamp" | "board";
+/** How the object moves. */
+export type StageMotion = "drop" | "rise" | "cross" | "bounce" | "swing" | "swell" | "wither" | "chase" | "hat" | "spin" | "hit" | "peek";
+/** The handwriting of one edit: drawn anew every time, so two edits never look alike, not even of the same clip. */
+export interface StageHand {
+  seed: number;
+  font: "loud" | "heavy" | "serif" | "tall";
+  /** How big words are dressed, how they arrive, how one place turns into the next, and what a flat colour is filled with. */
+  words: "solid" | "outline" | "echo" | "tilt" | "bars" | "steps";
+  enter: "rise" | "slam" | "slide" | "letters" | "drop" | "flicker";
+  cut: "wipe" | "circle" | "strips" | "push" | "blocks" | "tear" | "zoom";
+  pattern: "rays" | "dots" | "stripes" | "grid" | "waves" | "rings";
+  edge: string;
+  palette: string[];
+}
 /** One thing that happens on a word, and lasts until the next one. */
 export interface StageBeat {
   start: number; end: number;
@@ -96,6 +110,7 @@ export interface StageBeat {
   world: StageWorld; act: StageAct; thing: StageThing;
   /** An emoji for the object, "" for none. */
   object: string;
+  motion?: StageMotion;
   /** Big words on screen, and where. */
   words: string; where: "behind" | "front";
   voice: "loud" | "heavy" | "serif" | "tall";
@@ -112,6 +127,7 @@ export interface Design {
   /** The idea in one sentence. */
   idea: string;
   accent: string;
+  hand: StageHand;
   beats: StageBeat[];
   /** The plain cut it was made from. */
   base: ClipItem[];
@@ -551,7 +567,9 @@ export interface ClipSuggestion {
 /** Something the check of a finished export noticed. */
 export interface ExportNote { time: number | null; level: "warn" | "info"; text: string }
 
-export interface ExportResult { url: string; name: string; duration: number; bytes: number; notes: ExportNote[] }
+export interface ExportResult {
+  /** Every video, when all of them were exported at once. */
+  files?: { name: string; url: string }[]; url: string; name: string; duration: number; bytes: number; notes: ExportNote[] }
 
 export interface Job<T = unknown> {
   id: string;

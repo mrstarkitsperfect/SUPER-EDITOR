@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { AudioSettings, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, TextLook, Timeline, TimelineItem } from '../../../shared/types'
+import { CAPTION_LOOKS } from '../../../shared/captions'
+import type { AudioSettings, CaptionLook, ClipItem, EffectKind, MediaAsset, MulticamGroup, Position, SyncMethod, TextAnim, TextLook, Timeline, TimelineItem } from '../../../shared/types'
 import { api, type AudioCheck, type SfxInfo } from '../api'
 import { captionCues, findItem, mainAngleOf } from '../timeline'
 import { speedOf } from '../../../shared/frame'
@@ -17,6 +18,8 @@ interface Props {
   onMatchColors: (id: string, ref: number) => void
   onResync: (id: string, method: SyncMethod, thorough: boolean) => void
   onEditMulticam: (id: string) => void
+  onScene: (start: number, end: number, o?: { wish?: string; plain?: boolean }) => void
+  busy: boolean
 }
 
 const DEFAULT_AUDIO: AudioSettings = { channels: 'stereo', gainDb: 0, normalize: false, denoise: false, voice: false }
@@ -175,7 +178,7 @@ function Slider({ label, value, min, max, step, onChange }: { label: string; val
   )
 }
 
-export function Inspector({ timeline, selected, multicams, sfx, media, onChange, onUpdateMulticam, onMatchColors, onResync, onEditMulticam }: Props) {
+export function Inspector({ timeline, selected, multicams, sfx, media, onChange, onUpdateMulticam, onMatchColors, onResync, onEditMulticam, onScene, busy }: Props) {
   const item = selected.length === 1 ? findItem(timeline, selected[0]) : undefined
   const edit = (fn: (it: TimelineItem) => void) =>
     onChange((d) => { const it = findItem(d, item!.id); if (it) fn(it) })
@@ -211,6 +214,17 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
             <option value="top">Top</option><option value="center">Center</option><option value="bottom">Bottom</option>
           </select>
         </label>
+        {(timeline.captions.style === 'bold-pop' || timeline.captions.style === 'karaoke') && (<>
+          <label className="field">
+            <span>Look</span>
+            <select value={timeline.captions.look ?? ''} onChange={(e) => set((d) => { if (e.target.value) d.captions.look = e.target.value as CaptionLook; else delete d.captions.look })}>
+              <option value="">Yellow capitals</option>{CAPTION_LOOKS.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </select>
+          </label>
+          {timeline.captions.look && timeline.captions.look !== 'white' && timeline.captions.look !== 'soft' && (
+            <label className="field"><span>Colour</span><input type="color" value={timeline.captions.accent ?? '#ff5a1f'} onChange={(e) => set((d) => { d.captions.accent = e.target.value })} /></label>
+          )}
+        </>)}
         {timeline.captions.style !== 'none' && !captionCues(timeline, { media, multicams }).length && <p className="hint">Captions need a transcript. Transcribe clips from the media bin.</p>}
         <AudioPanel timeline={timeline} onChange={onChange} />
         <p className="hint">Select an item on the timeline to edit it. Shortcuts: Space play, S split, Del delete, 1–9 switch multicam angle, ⌘Z undo.</p>
@@ -227,6 +241,7 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
       </div>
       {item.type === 'clip' && (
         <>
+          <ScenePanel key={item.id} item={item} asset={media.find((m) => m.id === item.assetId)} busy={busy} onScene={onScene} />
           <Slider label="Zoom" value={item.zoom} min={1} max={2} step={0.01} onChange={(v) => edit((it) => { if (it.type === 'clip') it.zoom = v })} />
           <label className="field"><span>Speed</span>
             <select value={String(item.speed ?? 1)} onChange={(e) => edit((it) => {
@@ -363,5 +378,24 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
         </>
       )}
     </aside>
+  )
+}
+
+/** What somebody says, acted out around them. */
+function ScenePanel({ item, asset, busy, onScene }: { item: ClipItem; asset?: MediaAsset; busy: boolean; onScene: Props['onScene'] }) {
+  const [wish, setWish] = useState('')
+  const end = item.start + item.duration, design = asset?.design, long = item.duration > 40
+  if (!design && !asset?.transcript?.words.some((w) => w.start < item.srcIn + item.duration && w.end > item.srcIn)) return null
+  return (
+    <div className="scene-panel">
+      <h4>Acted out</h4>
+      {design && <p className="hint">{design.idea}</p>}
+      <label className="field"><span>Your idea (optional)</span><input value={wish} placeholder="e.g. make it look like a courtroom" onChange={(e) => setWish(e.target.value)} /></label>
+      <div className="row">
+        <button className="small primary" disabled={busy || long} onClick={() => onScene(item.start, end, { wish })}>{design ? 'Another idea' : 'Act it out'}</button>
+        {design && <button className="small ghost" disabled={busy} onClick={() => onScene(item.start, end, { plain: true })}>Back to plain</button>}
+      </div>
+      {long && <p className="hint">Split this clip into parts of 40 seconds or less first, or just say "go crazy with it" and the best moments are picked for you.</p>}
+    </div>
   )
 }
