@@ -17,8 +17,10 @@ export interface AppState {
   cuts: { id: string; name: string; seconds: number }[]
   cutId: string | null
   storage: StorageSettings
-  capabilities: { ai: boolean; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
+  capabilities: { ai: boolean; aiInfo: AIInfo; transcription: boolean; platforms: Record<SocialAccount['platform'], boolean> }
 }
+
+export interface AIInfo { mode: 'free' | 'claude'; model: string | null; hasKey: boolean; /** Why it can't be used right now, and what to do. */ problem: string | null }
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method }
@@ -114,9 +116,15 @@ export const api = {
   openCut: (cutId: string, timeline: Timeline) => req<{ timeline: Timeline }>('POST', '/api/cuts/open', { cutId, timeline }),
   memes: () => req<MemeInfo[]>('GET', '/api/memes'),
   insertMeme: (body: { meme: string; timeline: Timeline; at: number; cutaway?: boolean; text?: string }) => req<{ timeline: Timeline }>('POST', '/api/memes/insert', body),
+  setAI: (mode: AIInfo['mode']) => req<AIInfo>('POST', '/api/ai', { mode }),
   approve: (timeline: Timeline, prompts: string[], title?: string) => req<Learnings>('POST', '/api/learn/approve', { timeline, prompts, title }),
   setMemory: (change: { memory?: string[]; told?: string[] }) => req<Learnings>('PUT', '/api/learn/memory', change),
   recognize: () => req<Recognized>('GET', '/api/recognize'),
+  /** Acts out what is said in one part, thinks of something else, or puts the plain shots back. */
+  scene: (body: { timeline: Timeline; start: number; end: number; wish?: string; plain?: boolean }) => req<{ jobId: string }>('POST', '/api/scene', body),
+  /** Finishes the found clips as shorts, each with its own idea. */
+  makeClips: (body: { assetId: string; clips: ClipSuggestion[]; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips/make', body),
+  exportAll: (timeline: Timeline) => req<{ jobId: string }>('POST', '/api/export/all', { timeline }),
   clips: (body: { assetId: string; minLen: number; maxLen: number; count: number; prompt?: string }) => req<{ jobId: string }>('POST', '/api/clips', body),
   exportVideo: (timeline: Timeline, height = 1080) => req<{ jobId: string }>('POST', '/api/export', { timeline, height }),
   exports: () => req<{ name: string; url: string }[]>('GET', '/api/exports'),

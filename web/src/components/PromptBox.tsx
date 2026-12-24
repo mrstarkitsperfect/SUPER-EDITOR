@@ -165,7 +165,7 @@ export function PromptBox({ presets, busy, aiOn, result, ctx, onSubmit, onAttach
     <div className="prompt">
       {result && (
         <div className="prompt-result">
-          <div className="prompt-result-head">{result.usedAI ? 'Claude made these changes' : 'Applied with built-in rules'}</div>
+          <div className="prompt-result-head">{result.usedAI ? 'Done' : 'Applied with built-in rules'}</div>
           <ul>{result.explanation.map((l, i) => <li key={i}>{l}</li>)}</ul>
         </div>
       )}

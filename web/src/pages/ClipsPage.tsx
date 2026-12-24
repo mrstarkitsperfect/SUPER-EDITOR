@@ -7,10 +7,11 @@ interface Props {
   media: MediaAsset[]
   aiOn: boolean
   onOpen: (clip: ClipSuggestion, vertical: boolean) => void
+  onMake: (assetId: string, clips: ClipSuggestion[], prompt?: string) => void
   notify: (msg: string, kind?: 'error' | 'ok') => void
 }
 
-export function ClipsPage({ media, aiOn, onOpen, notify }: Props) {
+export function ClipsPage({ media, aiOn, onOpen, onMake, notify }: Props) {
   const [assetId, setAssetId] = useState(media[0]?.id ?? '')
   const [minLen, setMinLen] = useState(15)
   const [maxLen, setMaxLen] = useState(45)
@@ -50,7 +51,7 @@ export function ClipsPage({ media, aiOn, onOpen, notify }: Props) {
     <div className="page clips">
       <section className="card">
         <h2>Auto clips</h2>
-        <p className="muted">Find the strongest moments in a long video and turn them into shorts. {aiOn ? 'With a transcript, Claude picks clips that open on a hook and end on a payoff.' : 'Scored by audio energy, speech density and visual change.'}</p>
+        <p className="muted">Find the strongest moments in a long video and turn them into shorts. {aiOn ? 'With a transcript, the AI picks clips that open on a hook and end on a payoff.' : 'Scored by audio energy, speech density and visual change.'}</p>
         <div className="three">
           <label className="field"><span>Source video</span>
             <select value={assetId} onChange={(e) => setAssetId(e.target.value)}>
@@ -71,6 +72,8 @@ export function ClipsPage({ media, aiOn, onOpen, notify }: Props) {
       {clips.length > 0 && (
         <section className="clip-list">
           <h3>{clips.length} clips {usedAI && <span className="badge">AI</span>}</h3>
+          <button className="primary" disabled={!asset?.transcript} onClick={() => onMake(assetId, clips, prompt || undefined)}>Finish all {clips.length} as shorts</button>
+          <p className="hint">Cut tight, captioned, and each acted out with an idea of its own from what is said. {asset?.transcript ? '' : 'Transcribe the video first.'}</p>
           {clips.map((c) => (
             <article key={c.id} className="clip-card">
               <div className="score" style={{ ['--s' as string]: c.score }}>{c.score}</div>
@@ -81,7 +84,8 @@ export function ClipsPage({ media, aiOn, onOpen, notify }: Props) {
               </div>
               <div className="col">
                 <button className="small" onClick={() => preview(c)}>▶ Preview</button>
-                <button className="small primary" onClick={() => onOpen(c, true)}>Edit as 9:16</button>
+                <button className="small primary" disabled={!asset?.transcript} onClick={() => onMake(assetId, [c], prompt || undefined)}>Finish this one</button>
+                <button className="small ghost" onClick={() => onOpen(c, true)}>Edit as 9:16</button>
                 <button className="small ghost" onClick={() => onOpen(c, false)}>Edit as is</button>
               </div>
             </article>

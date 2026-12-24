@@ -1,5 +1,6 @@
 // Client-side timeline helpers (mirror of the server engine where the UI needs it).
 import { pictureAt, skipInto, speedOf } from '../../shared/frame'
+import { groupWords as captionGroups } from '../../shared/captions'
 import { keepOverlays } from '../../shared/overlays'
 import type {
   AngleClip, ClipItem, ColorFix, ColorGrade, MediaAsset, MulticamAngle, MulticamGroup, TextItem, Timeline, TimelineItem, Track,
@@ -236,15 +237,5 @@ export function timelineWords(tl: Timeline, src: Sources) {
 
 /** Caption lines built from the edit as it is now, so they always line up with the sound you hear. */
 export function captionCues(tl: Timeline, src: Sources) {
-  const words = timelineWords(tl, src)
-  const cues: { start: number; end: number; text: string }[] = []
-  const maxWords = tl.captions.style === 'bold-pop' || tl.captions.style === 'karaoke' ? 3 : 7
-  let cur: typeof words = []
-  const flush = () => { if (cur.length) cues.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map((w) => w.text).join(' ').trim() }); cur = [] }
-  for (const w of words) {
-    if (cur.length && (cur.length >= maxWords || w.start - cur[cur.length - 1].end > 0.6 || /[.!?]$/.test(cur[cur.length - 1].text))) flush()
-    cur.push(w)
-  }
-  flush()
-  return cues
+  return captionGroups(timelineWords(tl, src), tl.captions)
 }

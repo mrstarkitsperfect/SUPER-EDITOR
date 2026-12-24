@@ -1,8 +1,11 @@
 // Auto clips: find the best short moments in a long video.
 import { z } from "zod";
 import type { ClipSuggestion, MediaAsset } from "../../shared/types.ts";
-import { aiEnabled, askStructured } from "./ai.ts";
-import { id } from "./store.ts";
+import { aiEnabled, askStructured, isLocal } from "./ai.ts";
+import { heads } from "./faces.ts";
+import { frameJpeg } from "./ffmpeg.ts";
+import { watch } from "./scene.ts";
+import { assetPath, id } from "./store.ts";
 
 interface Opts { minLen: number; maxLen: number; count: number; prompt?: string }
 
@@ -57,10 +60,24 @@ const AIClips = z.object({
   })),
 });
 
+/** What was said picks the moments; this passes over the ones where the camera shows nobody, or hung sideways, when there are better ones. */
+async function seen(asset: MediaAsset, clips: ClipSuggestion[], count: number): Promise<ClipSuggestion[]> {
+  if (clips.length <= count || asset.hasVideo === false) return clips.slice(0, count);
+  try {
+    const good: ClipSuggestion[] = [], rest: ClipSuggestion[] = [];
+    for (const c of clips) {
+      const h = await heads(await Promise.all([0.1, 0.35, 0.6, 0.85].map((k) => frameJpeg(assetPath(asset), c.start + (c.end - c.start) * k, 640))));
+      (h.seen >= 2 && !h.turn ? good : rest).push(c);
+    }
+    return [...good, ...rest].slice(0, count);
+  } catch (e) { console.warn("looking at the moments:", (e as Error).message); return clips.slice(0, count); }
+}
+
 export async function findClips(asset: MediaAsset, o: Opts): Promise<{ clips: ClipSuggestion[]; usedAI: boolean }> {
+  await watch(asset); // upright first
   const base = heuristicClips(asset, { ...o, count: Math.max(o.count * 2, 8) });
   if (!aiEnabled() || !asset.transcript?.words.length) {
-    return { clips: base.slice(0, o.count), usedAI: false };
+    return { clips: await seen(asset, [...base].sort((a, b) => b.score - a.score), o.count), usedAI: false };
   }
   // group words into ~sentences with timestamps
   const lines: string[] = [];
@@ -73,15 +90,24 @@ export async function findClips(asset: MediaAsset, o: Opts): Promise<{ clips: Cl
   }
   if (cur.length) lines.push(`[${curStart.toFixed(1)}] ${cur.join(" ")}`);
   try {
-    const r = await askStructured(AIClips, {
+    // the free AI reads a long recording in pieces of about twenty minutes, and the best of all pieces win
+    const parts: string[][] = [[]];
+    for (const l of lines) {
+      if (isLocal() && parts[parts.length - 1].reduce((n, x) => n + x.length, 0) > 22_000) parts.push([]);
+      parts[parts.length - 1].push(l);
+    }
+    const want = o.count + 3, each = parts.length > 1 ? Math.min(want, Math.max(2, Math.ceil((want * 1.5) / parts.length))) : want;
+    const found: z.infer<typeof AIClips>["clips"] = [];
+    for (const part of parts) found.push(...(await askStructured(AIClips, {
       effort: "medium",
-      system: `You are a short-form video producer. From a long video's transcript, pick the ${o.count} best standalone clips for TikTok, Reels and Shorts. Each clip must be ${o.minLen}-${o.maxLen} seconds, start on a strong hook (not mid-sentence) and end after a payoff. Clips must not overlap. Use the timestamps given.`,
-      content: `${o.prompt ? `Creator's goal: ${o.prompt}\n\n` : ""}Energy-based candidate windows (start-end, score): ${base.map((b) => `${b.start.toFixed(0)}-${b.end.toFixed(0)} (${b.score})`).join(", ")}\n\nTranscript:\n${lines.join("\n")}`,
-    });
-    const clips = r.clips
+      system: `You are a short-form video producer. From a long video's transcript, pick the ${each} best standalone clips for TikTok, Reels and Shorts. Each clip must be ${o.minLen}-${o.maxLen} seconds, start on a strong hook (not mid-sentence) and end after a payoff. Clips must not overlap. Use the timestamps given.`,
+      content: `${o.prompt ? `Creator's goal: ${o.prompt}\n\n` : ""}Energy-based candidate windows (start-end, score): ${base.map((b) => `${b.start.toFixed(0)}-${b.end.toFixed(0)} (${b.score})`).join(", ")}\n\nTranscript:\n${part.join("\n")}`,
+    })).clips);
+    found.sort((a, b) => b.score - a.score);
+    const clips = found
       .filter((c) => c.end > c.start)
       .map((c) => ({ id: id("clip"), assetId: asset.id, start: Math.max(0, c.start), end: Math.min(asset.duration, c.end), score: Math.round(c.score), title: c.title, reason: c.reason }));
-    return { clips: clips.slice(0, o.count), usedAI: true };
+    return { clips: await seen(asset, clips, o.count), usedAI: true };
   } catch (e) {
     console.warn("AI clip picking failed:", (e as Error).message);
     return { clips: base.slice(0, o.count), usedAI: false };

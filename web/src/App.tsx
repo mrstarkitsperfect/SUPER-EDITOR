@@ -105,6 +105,13 @@ export default function App() {
     setRunning(n)
   }, [refresh])
 
+  const pickAI = useCallback(async (mode: 'free' | 'claude') => {
+    try {
+      const i = await api.setAI(mode)
+      notify(i.problem ?? (mode === 'claude' ? 'Claude does the thinking now, billed to your Claude key. Switch back to Free AI any time.' : 'The free AI on this computer does the thinking now. Nothing is billed.'), i.problem ? 'error' : 'ok')
+      await refresh()
+    } catch (e) { notify((e as Error).message, 'error') }
+  }, [notify, refresh])
   useEffect(() => {
     void refresh().catch((e) => notify(`Can't reach the Stark Choppa server: ${(e as Error).message}`, 'error'))
     const iv = setInterval(() => void refresh().catch(() => {}), 30_000)
@@ -266,7 +273,7 @@ export default function App() {
     }
     if (n) {
       const ai = (label: string, prompt: string) => ({ label, onClick: () => void runPrompt(prompt, undefined, ids) })
-      out.push({ kind: 'heading', label: state?.capabilities.ai ? 'Ask Claude' : 'Quick adds' })
+      out.push({ kind: 'heading', label: state?.capabilities.ai ? 'Ask for anything' : 'Quick adds' })
       if (item?.type === 'text') out.push(ai('Drop in, slide out', 'Make this drop down in and slide up out'), ai('Flash + ding at the end', 'Flash white and add a louder ding when this ends'))
       else out.push(
         ai('Bold title on top', 'Add a bold title at the top of this clip that drops down in'),
@@ -462,12 +469,48 @@ export default function App() {
     try {
       const { jobId } = await api.prompt({ prompt, timeline: tl, presetId, selectedItemIds: ids, playhead, regions, history })
       const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
+      await refresh() // a request can bring new files with it: memes, songs, scenes
       replaceTimeline(r.timeline)
       setPromptResult(r)
       setHistory((h) => [...h.slice(-5), { prompt, explanation: r.explanation }])
       setRegions([])
       setDrawing(false)
       return r.explanation[0] ?? 'Done'
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    } finally {
+      setPromptBusy(null)
+    }
+  }
+
+  /** Acts out what is said in a clip, tries another idea, or takes the scene off again. */
+  const scene = async (start: number, end: number, o: { wish?: string; plain?: boolean } = {}) => {
+    if (!tl) return
+    setPromptBusy(o.plain ? 'Putting the plain shots back' : 'Coming up with an idea')
+    try {
+      const { jobId } = await api.scene({ timeline: tl, start, end, ...o })
+      const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
+      await refresh()
+      replaceTimeline(r.timeline)
+      setPromptResult(r)
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    } finally {
+      setPromptBusy(null)
+    }
+  }
+
+  /** Found clips, finished one by one as shorts. */
+  const makeClips = async (assetId: string, clips: ClipSuggestion[], prompt?: string) => {
+    setTab('edit')
+    setPromptBusy('Starting')
+    try {
+      const { jobId } = await api.makeClips({ assetId, clips, prompt })
+      const r = await waitJob<EditResult>(jobId, (_p, m) => setPromptBusy(m))
+      await refresh()
+      replaceTimeline(r.timeline)
+      setPlayhead(0)
+      setPromptResult(r)
     } catch (e) {
       notify((e as Error).message, 'error')
     } finally {
@@ -711,13 +754,13 @@ export default function App() {
     notify(`Opened "${c.title}". Use the prompt box to style it.`, 'ok')
   }
 
-  const doExport = async () => {
+  const doExport = async (all = false) => {
     if (!tl) return
     setExporting('Starting')
     setActivityOpen(true)
     setExported(null)
     try {
-      const { jobId } = await api.exportVideo(tl)
+      const { jobId } = await (all ? api.exportAll(tl) : api.exportVideo(tl))
       const r = await waitJob<ExportResult>(jobId, (_p, m) => setExporting(m))
       setExported(r)
       setExportOpen(true)
@@ -754,7 +797,14 @@ export default function App() {
           </select>
         )}
         <div className="top-right">
-          <span className={`status-dot ${state.capabilities.ai ? 'on' : ''}`} title={state.capabilities.ai ? 'Claude is connected' : 'Set ANTHROPIC_API_KEY on the server to enable AI'}>{state.capabilities.ai ? 'AI on' : 'AI off'}</span>
+          <span className={`status-dot ${state.capabilities.ai ? 'on' : ''}`} title={state.capabilities.aiInfo.problem ?? (state.capabilities.aiInfo.mode === 'free' ? `Free AI on this computer (${state.capabilities.aiInfo.model}). Costs nothing` : 'Claude does the thinking and is billed to your Claude key')}>
+            {state.capabilities.aiInfo.hasKey ? (
+              <select className="ai-pick" value={state.capabilities.aiInfo.mode} aria-label="Which AI does the thinking" onChange={(e) => void pickAI(e.target.value as 'free' | 'claude')}>
+                <option value="free">Free AI</option>
+                <option value="claude">Claude (paid)</option>
+              </select>
+            ) : state.capabilities.ai ? 'Free AI' : 'AI off'}
+          </span>
           <button className={`ghost activity-btn ${running + active.length ? 'busy' : ''}`} onClick={() => setActivityOpen((o) => !o)} title="Imports, analysis and exports">
             {running + active.length ? <span className="spinner" /> : null}Activity{running + active.length ? ` (${running + active.length})` : ''}
           </button>
@@ -778,7 +828,8 @@ export default function App() {
               } catch (e) { notify((e as Error).message, 'error') }
             }}>{approved === exported.url ? 'Learned ✓' : '👍 Approve'}</button>
           )}
-          <button className="primary" onClick={doExport} disabled={!!exporting || !duration(tl)}>{exporting ?? 'Export'}</button>
+          <button className="primary" onClick={() => void doExport()} disabled={!!exporting || !duration(tl)}>{exporting ?? 'Export'}</button>
+          {state.cuts?.length > 1 && <button className="ghost" onClick={() => void doExport(true)} disabled={!!exporting} title="Export every finished video, one after the other">Export all {state.cuts.length}</button>}
         </div>
       </header>
 
@@ -875,7 +926,7 @@ export default function App() {
               onClearRegions={() => setRegions([])}
             />
           </section>
-          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} onResync={(id, m, t) => void resyncMulticam(id, m, t)} onEditMulticam={setMcEditId} />
+          <Inspector timeline={tl} selected={selected} multicams={state.multicams} media={state.media} sfx={state.sfx} onChange={change} onUpdateMulticam={(id, p) => void updateMulticam(id, p)} onMatchColors={(id, r) => void matchColors(id, r)} onResync={(id, m, t) => void resyncMulticam(id, m, t)} onEditMulticam={setMcEditId} onScene={(a, b, o) => void scene(a, b, o)} busy={!!promptBusy} />
           <TimelineView
             timeline={tl}
             sources={sources}
@@ -896,7 +947,7 @@ export default function App() {
           {menu && <ContextMenu x={menu.x} y={menu.y} entries={menuEntries(menu)} onClose={() => setMenu(null)} />}
         </main>
       )}
-      {tab === 'clips' && <ClipsPage media={state.media} aiOn={state.capabilities.ai} onOpen={openClip} notify={notify} />}
+      {tab === 'clips' && <ClipsPage media={state.media} aiOn={state.capabilities.ai} onOpen={openClip} onMake={(id, c, p) => void makeClips(id, c, p)} notify={notify} />}
       {tab === 'styles' && <StylesPage presets={state.presets} learnings={state.learnings} aiOn={state.capabilities.ai} onChanged={refresh} onApply={applyPreset} notify={notify} />}
       {tab === 'schedule' && (
         <SchedulePage
@@ -917,7 +968,8 @@ export default function App() {
         <div className="modal" onClick={() => setExportOpen(false)}>
           <div className="modal-card export-done" onClick={(e) => e.stopPropagation()}>
             <h3>Your video is ready</h3>
-            <p className="muted">{fmt(exported.duration, false)} long, {bytes(exported.bytes)}. Picture and sound were checked from start to end{exported.notes.length ? '; a few things to look at:' : ' and nothing looked off.'}</p>
+            <p className="muted">{fmt(exported.duration, false)} long{exported.bytes ? `, ${bytes(exported.bytes)}` : ''}. Picture and sound were checked from start to end{exported.notes.length ? '; a few things to look at:' : ' and nothing looked off.'}</p>
+            {exported.files && <ul>{exported.files.map((f) => <li key={f.url}><a href={f.url} download={f.name}>{f.name}</a></li>)}</ul>}
             {exported.notes.length > 0 && <ul>{exported.notes.map((n, i) => (
               <li key={i} className={n.level}>{n.time != null ? <button className="small" onClick={() => { setExportOpen(false); setTab('edit'); setPlaying(false); setPlayhead(n.time!) }}>{fmt(n.time, false)}</button> : null}<span>{n.text}</span></li>
             ))}</ul>}

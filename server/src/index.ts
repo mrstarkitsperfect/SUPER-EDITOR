@@ -4,8 +4,8 @@ import cors from "cors";
 import multer from "multer";
 import fs from "node:fs";
 import path from "node:path";
-import type { Aspect, ColorGrade, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline, Recognized, VideoGuess } from "../../shared/types.ts";
-import { aiEnabled } from "./ai.ts";
+import type { ClipSuggestion, Aspect, ColorGrade, MediaAsset, MulticamGroup, Transcript, PlanParams, Preset, Region, ScheduledPost, SyncMethod, SocialAccount, Timeline, Recognized, VideoGuess } from "../../shared/types.ts";
+import { aiEnabled, aiInfo, aiName, setAI } from "./ai.ts";
 import { findClips } from "./clips.ts";
 import { appendSource, applyStyle, buildCaptionCues, emptyTimeline, profileToParams, resolveAudio, resolveSource, timelineDuration } from "./engine.ts";
 import { handEdit } from "./handedits.ts";
@@ -19,6 +19,8 @@ import { ensureSfx } from "./sfx.ts";
 import { formatIn, type Playbook, playbook } from "./formats.ts";
 import { type StoryOptions, type StoryResult, makeStory } from "./story.ts";
 import { memeList } from "./memes.ts";
+import { actOutBest, makeClips } from "./moments.ts";
+import { actOut, plainAgain, sceneHere } from "./scene.ts";
 import { platformCapabilities, publish, startScheduler } from "./social.ts";
 import { DATA_DIR, db, DIRS, assetPath, getJob, id, listJobs, save, startJob, urlFor } from "./store.ts";
 import { learnStyle } from "./style.ts";
@@ -89,9 +91,11 @@ app.get("/api/state", (_req, res) => {
     media: db.media, presets: db.presets, multicams: db.multicams, timeline: db.timeline,
     accounts: db.accounts, posts: db.posts, sfx: sfxLib, learnings: learnings(), storage: db.storage,
     cuts: db.cuts.map((c) => ({ id: c.id, name: c.name, seconds: timelineDuration(c.id === db.cutId && db.timeline ? db.timeline : c.timeline) })), cutId: db.cutId,
-    capabilities: { ai: aiEnabled(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
+    capabilities: { ai: aiEnabled(), aiInfo: aiInfo(), transcription: transcriptionEnabled(), platforms: platformCapabilities() },
   });
 });
+/** Free or Claude: only a person switches to the one that costs money. */
+app.post("/api/ai", wrap(async (req, res) => { res.json(await setAI(req.body?.mode === "claude" ? "claude" : "free")); }));
 app.get("/api/jobs", (_req, res) => { res.json(listJobs()); });
 app.get("/api/jobs/:id", (req, res) => {
   const j = getJob(req.params.id);
@@ -679,8 +683,18 @@ app.post("/api/prompt", wrap((req, res) => {
     const job = startJob("prompt", async (u) => {
       await settled(db.media, u);
       const o: StoryOptions = { brief: body.prompt, seconds: lengthIn(body.prompt), ...wordsIn(body.prompt), aspect: /\b(vertical|tiktok|reels?|shorts?|9:16)\b/i.test(body.prompt) ? "9:16" : /\b(widescreen|horizontal|landscape|16:9)\b/i.test(body.prompt) ? "16:9" : undefined, memory: rules() };
-      return keepStory(await makeStory(db.media.filter((m) => !m.builtIn), book, o, ctx(), u), book.id, o);
+      const r = await makeStory(db.media.filter((m) => !m.builtIn), book, o, ctx(), (p, m) => u(p * 0.75, m));
+      await enliven(r, body.prompt, (p, m) => u(0.75 + p * 0.24, m));
+      return keepStory(r, book.id, o);
     }, `${book.name} · ${body.prompt.slice(0, 40)}`);
+    res.json({ jobId: job.id });
+    return;
+  }
+  // "make 10 clips from my stream": short videos out of the longest recording
+  const clips = body.prompt.match(/\b(?:make|cut|give me|create|get|turn .* into|pull|find)\b.*?\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|a few|some|several)?\s*(?:\w+ ){0,2}(?:clips|shorts|reels|tiktoks)\b/i), long = clips && [...db.media].filter((m) => !m.builtIn && m.hasVideo !== false && (m.transcript?.words.length ?? 0) > 60 && m.duration > 90).sort((a, b) => b.duration - a.duration)[0];
+  if (clips && long && !selected.length && db.media.filter((m) => !m.builtIn && m.hasVideo !== false).length < 8) {
+    const n = Number(clips[1]) || ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].indexOf((clips[1] ?? "").toLowerCase()) + 1 || 4;
+    const job = startJob("prompt", (u) => shorts(long, { count: Math.min(12, n), prompt: body.prompt }, u), body.prompt.slice(0, 60));
     res.json({ jobId: job.id });
     return;
   }
@@ -689,7 +703,9 @@ app.post("/api/prompt", wrap((req, res) => {
     const job = startJob("prompt", async (u) => {
       const mine = db.media.filter((m) => !m.builtIn);
       await settled(mine, u);
-      return keepStory(await makeStory(mine, style, { ...again, memory: rules() }, ctx(), u), style.id, again);
+      const r = await makeStory(mine, style, { ...again, memory: rules() }, ctx(), (p, m) => u(p * 0.75, m));
+      await enliven(r, again.brief, (p, m) => u(0.75 + p * 0.24, m));
+      return keepStory(r, style.id, again);
     }, `${style.name} · ${body.prompt.slice(0, 40)}`);
     res.json({ jobId: job.id });
     return;
@@ -700,9 +716,9 @@ app.post("/api/prompt", wrap((req, res) => {
       u(0.05, "Looking at the frame");
       frame = await frameAt(tl, selected, body.playhead ?? 0).catch(() => undefined);
     }
-    u(0.1, aiEnabled() ? "Claude is planning the edit" : "Applying rules");
+    u(0.1, aiEnabled() ? `${aiName()} is planning the edit` : "Applying rules");
     const result = await runPrompt(
-      { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame, memory: rules() },
+      { prompt: body.prompt, timeline: tl, presets: db.presets, presetId: body.presetId, selectedItemIds: selected, playhead: body.playhead ?? 0, regions: body.regions, history: (body.history ?? []).slice(-6), frame, memory: rules(), tell: (p, m) => u(0.1 + p * 0.88, m) },
       ctx(),
     );
     db.timeline = result.timeline;
@@ -772,6 +788,15 @@ function recount(prompt: string): StoryOptions | null {
   const { episodes: _, ...before } = last.options;
   return { ...before, ...w, ...(lengthIn(prompt) ? { seconds: lengthIn(prompt) } : {}), brief: `${before.brief ? before.brief + "\n" : ""}Asked for after seeing the first cut (this wins): ${prompt}` };
 }
+/** Asked for a plain edit: nothing gets acted out. */
+const PLAIN = /\b(?:plain|simple|clean|natural|no (?:effects?|scenes?|graphics)|without (?:effects?|graphics)|minimal)\b/i;
+/** The best confessional of every episode acts out what is said. */
+async function enliven(r: StoryResult, said: string | undefined, u: (p: number, m: string) => void) {
+  if (PLAIN.test(said ?? "")) return;
+  const all = r.cuts?.length ? r.cuts.map((c) => c.timeline) : [r.timeline], open = JSON.stringify(r.timeline), k = all.findIndex((t) => JSON.stringify(t) === open);
+  for (const [i, tl] of all.entries()) await actOutBest(tl, ctx(), (p, m) => u((i + p) / all.length, m), { all: false, most: timelineDuration(tl) > 100 ? 2 : 1 }).catch((e) => console.warn("acting out:", (e as Error).message));
+  if (k >= 0) r.timeline = structuredClone(all[k]);
+}
 /** A finished story goes on the timeline; a series is kept side by side. */
 function keepStory(r: StoryResult, mode: string, options: StoryOptions): StoryResult {
   db.lastStory = { mode, options: { ...options, memory: undefined } };
@@ -824,7 +849,8 @@ app.post("/api/autoedit", wrap((req, res) => {
   const story = async (style: Playbook, u: (p: number, m: string) => void, why?: string) => {
     await settled(assets, u);
     const o: StoryOptions = { brief: body.prompt, title: body.title, cast: body.cast, seconds: body.maxDuration ?? (playbook(body.mode) && !wordsIn(body.prompt).atMost ? null : lengthIn(body.prompt)), ...wordsIn(body.prompt), ...(body.split ? { split: body.split, episodes: body.split === "series" ? wordsIn(body.prompt).episodes : undefined } : {}), aspect: body.aspect, captions: body.captions, memory: rules() };
-    const r = await makeStory(assets, style, o, ctx(), u);
+    const r = await makeStory(assets, style, o, ctx(), (p, m) => u(p * 0.75, m));
+    await enliven(r, body.prompt, (p, m) => u(0.75 + p * 0.24, m));
     if (why) r.explanation.unshift(why);
     return keepStory(r, style.id, o);
   };
@@ -885,7 +911,7 @@ app.post("/api/autoedit", wrap((req, res) => {
         const p = proposeBounds(it, ctx());
         let b: { start: number; end: number; reason?: string } = { start: p.start, end: p.end };
         if (aiEnabled()) {
-          u(0.3, "Claude is checking where the show starts and ends");
+          u(0.3, `${aiName()} is checking where the show starts and ends`);
           try { b = (await confirmBoundsWithAI(it, p, ctx())) ?? b; } catch (e) { console.warn("podcast trim check:", (e as Error).message); }
         }
         bounds.set(it.id, b);
@@ -901,9 +927,14 @@ app.post("/api/autoedit", wrap((req, res) => {
     const recipe = (preset?.breakdown?.recipe ?? []).filter((r) => adds.test(r));
     const extras = [body.prompt?.trim() ?? "", ...recipe].filter(Boolean).join(". Also: ");
     if (extras) {
-      u(0.6, aiEnabled() ? "Claude is adding text, sounds and effects" : "Adding text, sounds and effects");
+      u(0.6, aiEnabled() ? `${aiName()} is adding text, sounds and effects` : "Adding text, sounds and effects");
       const extra = await runPrompt({ prompt: extras, timeline: tl, presets: [], selectedItemIds: [], playhead: 0, history: body.history ?? [], memory: rules() }, ctx());
       result = { timeline: extra.timeline, explanation: [...explanation, ...extra.explanation], usedAI: extra.usedAI };
+    }
+    // people talking to the camera: what they say comes to life. A full podcast stays as it was filmed, unless asked
+    if (params.mode !== "podcast" && !PLAIN.test(body.prompt ?? "")) {
+      const ideas = await actOutBest(result.timeline, ctx(), (p, m) => u(0.65 + p * 0.34, m)).catch((e) => { console.warn("acting out:", (e as Error).message); return []; });
+      if (ideas.length) { result.explanation.push(...ideas.map((i) => `Acted out: ${i}`), 'Don\'t like one? Select it and say "another idea", or "back to plain".'); buildCaptionCues(result.timeline, ctx()); }
     }
     setCuts(undefined, result.timeline);
     return result;
@@ -929,6 +960,36 @@ async function frameAt(tl: Timeline, selectedIds: string[], playhead: number) {
 }
 
 // ---------- clips ----------
+/** Finds the best moments of a long video and finishes each one as its own short. */
+async function shorts(asset: MediaAsset, o: { count: number; prompt?: string; minLen?: number; maxLen?: number; clips?: ClipSuggestion[] }, u: (p: number, m: string) => void) {
+  await settled([asset], u);
+  u(0.05, "Finding the best moments");
+  const got = o.clips?.length ? { clips: o.clips, usedAI: aiEnabled() } : await findClips(asset, { minLen: o.minLen ?? 15, maxLen: o.maxLen ?? 45, count: o.count, prompt: o.prompt });
+  if (!got.clips.length) throw new Error("I found no moment in there that stands on its own.");
+  const cuts = await makeClips(asset, got.clips, defaultParams(), ctx(), (p, m) => u(0.12 + p * 0.86, m), o.prompt && o.prompt.split(/\s+/).length > 8 ? o.prompt : undefined);
+  setCuts(cuts, cuts[0].timeline);
+  return { timeline: db.timeline!, explanation: [`Made ${cuts.length} short ${cuts.length === 1 ? "video" : "videos"}, each with its own idea. Switch between them at the top of the page.`, ...cuts.map((c) => c.name)], usedAI: got.usedAI };
+}
+app.post("/api/clips/make", wrap((req, res) => {
+  const { assetId, clips, prompt } = req.body as { assetId: string; clips: ClipSuggestion[]; prompt?: string };
+  const asset = db.media.find((m) => m.id === assetId);
+  if (!asset || !clips?.length) throw new Error("Pick the clips to make");
+  res.json({ jobId: startJob("prompt", (u) => shorts(asset, { count: clips.length, clips: clips.slice(0, 12), prompt }, u), `Making ${clips.length} shorts`).id });
+}));
+/** Acts out one part of the edit, tries another idea, or puts the plain shots back. */
+app.post("/api/scene", wrap((req, res) => {
+  const { timeline, start, end, wish, plain } = req.body as { timeline: Timeline; start: number; end: number; wish?: string; plain?: boolean };
+  const tl = structuredClone(timeline);
+  if (!(end > start) || end - start > 40.5) throw new Error("Pick a part of 40 seconds or less where someone talks");
+  const job = startJob("prompt", async (u) => {
+    let says = "The plain shots are back.";
+    if (plain) { const s = sceneHere(tl, ctx(), start + 0.02); if (!s) throw new Error("There is no scene there"); plainAgain(tl, s, ctx()); }
+    else says = (await actOut(tl, start, end, ctx(), u, { wish: wish?.trim() || undefined })).says;
+    buildCaptionCues(tl, ctx()); db.timeline = tl; save();
+    return { timeline: tl, explanation: [says], usedAI: !plain && aiEnabled() };
+  }, plain ? "Back to plain" : "Acting it out");
+  res.json({ jobId: job.id });
+}));
 app.post("/api/clips", wrap((req, res) => {
   const { assetId, minLen = 15, maxLen = 60, count = 5, prompt } = req.body as { assetId: string; minLen?: number; maxLen?: number; count?: number; prompt?: string };
   const asset = db.media.find((m) => m.id === assetId);
@@ -968,6 +1029,22 @@ app.post("/api/export", wrap((req, res) => {
     if (db.storage.clearCacheAfterExport) { try { clearCache(true); } catch (e) { console.warn("clear cache:", (e as Error).message); } }
     return { url: urlFor(r.file), name: path.basename(r.file), duration: r.duration, bytes: fs.statSync(r.file).size, notes: r.notes };
   }, "Export", "export");
+  res.json({ jobId: job.id });
+}));
+/** Every finished video of this footage, one after the other. */
+app.post("/api/export/all", wrap((req, res) => {
+  const { timeline } = req.body as { timeline?: Timeline }, now = db.cuts.find((c) => c.id === db.cutId);
+  if (now && timeline) now.timeline = structuredClone(timeline);
+  if (db.cuts.length < 2) throw new Error("There is only one video to export");
+  const cuts = structuredClone(db.cuts), job = startJob("export", async (u) => {
+    const files: { name: string; url: string }[] = []; let last: Awaited<ReturnType<typeof renderTimeline>> | null = null, seconds = 0;
+    for (const [k, c] of cuts.entries()) {
+      buildCaptionCues(c.timeline, ctx());
+      last = await renderTimeline(c.timeline, ctx(), { name: c.name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 50) || `video-${k + 1}` }, (p, m) => u((k + p) / cuts.length, `${k + 1} of ${cuts.length}: ${m}`));
+      seconds += last.duration; files.push({ name: path.basename(last.file), url: urlFor(last.file) });
+    }
+    return { url: files[0].url, name: `${files.length} videos`, duration: seconds, bytes: 0, notes: last!.notes, files };
+  }, "Export all", "export");
   res.json({ jobId: job.id });
 }));
 app.get("/api/exports", (_req, res) => {
@@ -1072,7 +1149,7 @@ void (async () => {
 })();
 const PORT = Number(process.env.PORT ?? 8787);
 const server = app.listen(PORT, () => {
-  console.log(`Stark Choppa server on http://localhost:${PORT}  (AI: ${aiEnabled() ? "on" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
+  console.log(`Stark Choppa server on http://localhost:${PORT}  (AI: ${aiInfo().mode === "free" ? "free, on this computer" : aiEnabled() ? "Claude, paid" : "off"}, transcription: ${transcriptionEnabled() ? "on" : "off"})`);
 });
 // Node cuts off requests after 5 minutes by default, which kills big uploads partway through.
 server.requestTimeout = 0;
