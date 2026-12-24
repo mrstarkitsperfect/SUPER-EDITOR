@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import type { MediaAsset, StageAct, StageBeat, StageHand, StageMotion, StageThing, StageWorld } from "../../shared/types.ts";
-import { askStructured } from "./ai.ts";
+import { askStructured, isLocal } from "./ai.ts";
 
 export interface Word { text: string; start: number; end: number }
 export interface Line { n: number; start: number; end: number; words: Word[]; text: string }
@@ -82,8 +82,18 @@ function keyWords(line: Line, on: string, asked: string): string {
   }
   return ws.slice(a, b + 1).map((w) => w.text).join(" ").replace(/[“”"*#_]/g, "").replace(/[.,;:]+$/, "");
 }
+/** A title as the editor wrote it, when it is made of what was said. A word or so may be new ("every game night"). */
+function titled(asked: string, said: Set<string>, line: Line): string {
+  const t = asked.replace(/[“”"*#_]/g, "").replace(/[.,;:\s]+$/, "").trim(), ws = t.split(/\s+/).filter(Boolean), real = ws.filter((w) => telling(w)), here = new Set(line.words.map((w) => stem(plain(w.text))));
+  if (!t || ws.length > 4 || t.length > 30) return "";
+  const known = real.filter((w) => said.has(stem(plain(w))));
+  if (!real.length) return ws.length > 1 && ws.every((w) => here.has(stem(plain(w)))) ? t : "";
+  return known.length && real.length - known.length <= 1 ? t : "";
+}
 /** Things nobody should get a gag over. */
 const HEAVY = /\b(?:died|dies|dying|dead|death|passed away|funeral|grave|cancer|tumou?r|diabet\w*|amputat\w*|stroke|heart attack|hospital|surgery|miscarr\w*|abus\w*|suicid\w*|overdos\w*|depress\w*|divorced?|grie[fv]\w*|crying|cried|murder\w*|killed|shot|assault\w*)\b/i;
+/** One small word by itself is no title. */
+const pair = (t: string) => (t.includes(" ") || plain(t).length > 4 ? t : "");
 /** What a line does to the person who says it, when it says so itself. */
 const CUES: [RegExp, StageAct[]][] = [
   [/\b(?:never|nothing|nobody|gone|fake|no way|didn't|not real|deleted?|cancel(?:led)?|erased?)\b/i, ["vanish", "delete", "slices"]],
@@ -125,13 +135,14 @@ export function findShown(show: string, all: Shown[], used: Set<string>): Shown 
 
 // ---------- the AI has the idea ----------
 
-const Picture = z.object({
-  mood: z.string().describe("in three words: what kind of moment this is (joking, bragging, confessing, explaining, angry…)"),
-  pictures: z.array(z.object({
-    line: z.number().describe("number of the line"),
-    see: z.string().describe("what the viewer SEES, literally, if these words became real around the speaker. One concrete picture with a thing or a place in it, at most 15 words. No feelings, no abstract words"),
-  })).describe("one for every line, in order"),
-  idea: z.string().describe("one running idea that ties the best pictures together, in one sentence. It must only fit THIS speech and no other video"),
+const Story = z.object({
+  point: z.string().describe("what this person is really saying and why it is funny, touching or strong, in one sentence"),
+  punchline: z.number().describe("number of the line that hits hardest"),
+  moments: z.array(z.object({
+    line: z.number().describe("number of the line it starts on"),
+    title: z.string().describe("one to three words the way a great editor would put them huge on screen: a phrase people would repeat, in the speaker's own words and tone. Never one dull word"),
+    see: z.string().describe("the one picture that lands this moment, literal and simple, at most 12 words"),
+  })).describe("the beats of the story in order, about one for every two seconds. Every one moves it forward: set-up, build, turn, punchline"),
 });
 
 const WORLDS: Record<StageWorld, string> = {
@@ -157,21 +168,22 @@ const MOTIONS: Record<StageMotion, string> = {
   drop: "falls in and lands", rise: "comes up from below", cross: "flies across", bounce: "keeps bouncing", swing: "hangs on a rope and swings", swell: "starts tiny and keeps growing", wither: "shrivels away to nothing", chase: "runs past again and again", hat: "lands on the speaker's head", spin: "spins", hit: "is thrown at the speaker and falls down", peek: "peeks in from the side",
 };
 const keys = <K extends string>(o: Record<K, string>) => Object.keys(o) as [K, ...K[]];
-const Beats = (w: Record<StageWorld, string>, a: Record<StageAct, string>, t: Record<StageThing, string>) => z.object({
+const Beats = z.object({
   beats: z.array(z.object({
-    line: z.number().describe("number of the line it happens on"),
-    on: z.string().describe("the ONE word in that line it happens on, copied from it: the word that makes you think of the picture"),
-    world: z.enum(keys(w)),
+    moment: z.number().describe("number of the moment"),
+    on: z.string().describe("the ONE word of its line on which it happens, copied from the line"),
+    why: z.string().describe("why this picture and no other makes these words land, at most 10 words"),
+    world: z.enum(keys(WORLDS)),
     show: z.string().describe("for footage, photo and phone: what it shows, in 2 to 6 words. Otherwise empty"),
-    act: z.enum(keys(a)),
-    thing: z.enum(keys(t)),
+    act: z.enum(keys(ACTS)),
+    thing: z.enum(keys(THINGS)),
     object: z.string().describe("the thing itself as one emoji, for one, big, tiny, giant, rain, orbit, pile, less, meter. Otherwise empty"),
-    motion: z.enum(keys(MOTIONS)).describe("how the object moves, for one, big and tiny: the way that fits what is said"),
-    words: z.string().describe("one to three big words behind the head, taken from what is said. Empty when the picture says enough"),
+    motion: z.enum(keys(MOTIONS)).describe("how the object moves, for one, big and tiny. drop unless another way says more"),
     items: z.array(z.string()).describe("short labels for pile, less, list, versus and board, one to three words each, from what is said. Otherwise empty"),
     from: z.number().describe("for count and meter, otherwise 0"), to: z.number().describe("for count and meter, otherwise 0"),
-  })).describe("in the order they happen"),
+  })).describe("one for every moment, in order"),
 });
+const Verdict = z.object({ scores: z.array(z.object({ version: z.number(), clear: z.number().describe("0 to 10: could someone follow the story with the sound off?"), fits: z.number().describe("0 to 10: does every picture belong to its words? One random picture means 4 or less"), fun: z.number().describe("0 to 10: would people laugh, feel it or send it to a friend?") })) });
 
 const list = (o: Record<string, string>) => Object.entries(o).map(([k, v]) => `- ${k}: ${v}`).join("\n");
 const numbered = (lines: Line[]) => lines.map((l) => `${l.n}. [${(l.end - l.start).toFixed(1)}s] ${l.text}`).join("\n");
@@ -198,15 +210,9 @@ export function newHand(): StageHand {
   const palette = fresh("palette", PALETTES);
   return {
     seed: Math.floor(Math.random() * 1e6), palette, edge: pick(["#ffffff", "#ffffff", ...palette]),
-    font: fresh("font", ["loud", "heavy", "serif", "tall"]), words: fresh("words", ["solid", "outline", "echo", "tilt", "bars", "steps"]), enter: fresh("enter", ["rise", "slam", "slide", "letters", "drop", "flicker"]),
+    font: fresh("font", ["loud", "serif", "tall"]), words: fresh("words", ["solid", "echo", "outline", "steps"]), enter: fresh("enter", ["rise", "slam", "slide", "letters", "drop", "flicker"]),
     cut: fresh("cut", ["wipe", "circle", "strips", "push", "blocks", "tear", "zoom"]), pattern: fresh("pattern", ["rays", "dots", "stripes", "grid", "waves", "rings"]),
   };
-}
-/** The tools for one edit: always a different hand full, and what the last edits leaned on stays in the box. */
-function toolbox<K extends string>(all: Record<K, string>, keep: NoInfer<K>[], share: number, rare: NoInfer<K>[] = []): Record<K, string> {
-  const lately = past().slice(-3).flatMap((p) => p.did).join(" ");
-  const names = (Object.keys(all) as K[]).filter((k) => keep.includes(k) || Math.random() < (rare.includes(k) ? 0.25 : lately.includes(k) ? share * 0.6 : share));
-  return Object.fromEntries(names.sort(() => Math.random() - 0.5).map((k) => [k, all[k]])) as Record<K, string>;
 }
 export interface Ask {
   lines: Line[]; seconds: number;
@@ -220,64 +226,81 @@ export interface Ask {
   crowd?: boolean;
 }
 
-export async function haveIdea(q: Ask): Promise<Idea> {
-  // what comes closest to the words first: a small model loses the thread in a long list
-  const said = new Set(q.lines.flatMap((l) => l.words.map((w) => plain(w.text)).filter(telling).map(stem))), near = (s: Shown) => new Set(plain(s.what).split(" ").map(stem).filter((w) => w.length > 2 && said.has(w))).size;
-  const footage = q.shown.map((s) => ({ s, n: near(s) + Math.random() * 0.5 })).sort((a, b) => b.n - a.n).slice(0, 45).map((x) => x.s).map((s) => `- ${s.what.slice(0, 110)}`).join("\n");
-  const wish = `${q.wish ? `The user asked: ${q.wish}\n\n` : ""}${q.fix ? `An earlier try had these problems, do better: ${q.fix}\n\n` : ""}`;
-  // earlier edits, so this one is none of them; the same clip again counts most
-  const before = past(), twin = before.filter((p) => p.of === clipKey(q.lines)).slice(-3), others = before.filter((p) => p.idea !== RULES && !twin.includes(p)).slice(-5);
-  const not = `${twin.length ? `This very speech was edited before. Come up with something completely different from:\n${twin.map((p) => `- ${p.idea} (${p.did.join(", ")})`).join("\n")}\n\n` : ""}${others.length ? `Ideas already used in other videos, never repeat them:\n${others.map((p) => `- ${p.idea}`).join("\n")}\n\n` : ""}`;
-  const worlds = toolbox(WORLDS, ["room", "footage", "color"], 0.75, ["empty", "numbers"]), actions = toolbox(ACTS, ["none"], 0.6, ["delete"]), stuff = toolbox(THINGS, ["none", "one", "big"], 0.6, ["less"]);
-  if (!q.photos) delete (worlds as Partial<typeof worlds>).photo;
-  if (!q.shown.length) { delete (worlds as Partial<typeof worlds>).footage; delete (stuff as Partial<typeof stuff>).phone; }
-  const seen = await askStructured(Picture, {
-    effort: "medium", maxTokens: 3500,
-    system: `You are a music video director with a wild, precise imagination. Somebody talks to the camera and you turn their words into things that happen around them.
-Good pictures are literal, physical and surprising: they take one word at face value and something happens because of it. Two people hearing different speeches must never get the same picture.
-Bad pictures would fit any video: glowing backgrounds, floating particles, a lightbulb for an idea, people nodding.
-Play along with the tone: a joke gets a bigger joke. Never make the speaker look bad in a way they aren't joking about themselves.`,
-    content: `${wish}${not}What is said, line by line:\n${numbered(q.lines)}${footage ? `\n\nWhat the user also filmed, and could be shown:\n${footage}` : ""}`,
+/** One complete version: first what the story is, then how each moment of it looks. */
+async function version(q: Ask, footage: string, wish: string, bold: number): Promise<Idea> {
+  const most = Math.max(2, Math.min(16, Math.round(q.seconds / 2)));
+  // the same speech again: another way in, but never a worse one to be different
+  const twin = past().filter((p) => p.of === clipKey(q.lines)).slice(-2).map((p) => p.idea);
+  const story = await askStructured(Story, {
+    effort: "medium", maxTokens: 2500, temperature: bold,
+    system: `You are the best short-form video editor there is. Someone talks to the camera and you find the story in it before you touch anything: what is it really about, where does it turn, which line is the punchline. You keep the viewer watching because every moment leads to the next.
+The titles together tell the story by themselves. They sound like this speaker, with their humour, and never describe the video ("man talks", "good point").
+Play along with the tone. Never make the speaker look bad in a way they aren't joking about themselves.`,
+    content: `${wish}What is said, line by line:\n${numbered(q.lines)}${twin.length ? `\n\nIt was edited before around: ${twin.join(" / ")}. Find another way in that is at least as strong.` : ""}\n\nGive about ${most} moments.`,
   });
-  const see = new Map(seen.pictures.map((p) => [p.line, p.see]));
-  const most = Math.max(2, Math.min(16, Math.round(q.seconds / 1.9)));
-  const got = await askStructured(Beats(worlds, actions, stuff), {
-    effort: "medium", maxTokens: 5000,
-    system: `You turn a director's pictures into a stage show around a person who is talking. They are cut out of their video, so everything can change behind and beside them, exactly on a word.
+  const moments = story.moments.flatMap((m) => { const line = q.lines.find((l) => l.n === m.line); return line ? [{ ...m, line }] : []; }).slice(0, most + 3);
+  const got = await askStructured(Beats, {
+    effort: "medium", maxTokens: 4000, temperature: bold,
+    system: `You design how a talking video looks, moment by moment. The speaker is cut out of their video, so the world behind them can change exactly on a word. The big title of each moment stands behind their head; you add what makes it land.
 
 world, what is behind them:
-${list(worlds)}
+${list(WORLDS)}
 
 act, what happens to them:
-${list(actions)}
+${list(ACTS)}
 
 thing, what else is there:
-${list(stuff)}
+${list(THINGS)}
 
 motion, how the object moves:
 ${list(MOTIONS)}
 
-Rules:
-- About ${most} beats for these ${Math.round(q.seconds)} seconds. Skip lines with nothing to see: the beat before simply lasts longer.
-- Every beat shows what THAT line says. If you could move it to another line, it is the wrong picture.
-- Never the same world or the same thing twice in a row, and hardly any act twice. Build up: the wildest beat comes on the strongest line.
-- One idea per beat. Most beats have a world and one thing, or a world and one act. Not everything at once.
-- words are the speaker's own words, one to three that make sense by themselves ("never wins", "three hours"), never the start of a sentence.
-- At least every third beat does something to the person (act).
-- Two objects never move the same way.
-- A line about illness, death or loss gets no joke: world dark, nothing else.
-${q.crowd ? "- There are several people in the picture and nobody is cut out: use world room or footage, and let the act happen to the whole picture.\n" : ""}- Things come from what is said. No smileys, no hearts, no sparkles.`,
-    content: `${wish}${not}The idea: ${seen.idea}\nThe mood: ${seen.mood}\n\nThe lines, and the picture for each:\n${q.lines.map((l) => `${l.n}. "${l.text}"${see.get(l.n) ? `\n   picture: ${see.get(l.n)}` : ""}`).join("\n")}${footage ? `\n\nFootage that can be shown (world footage, or thing phone):\n${footage}` : "\n\nThere is no other footage, so don't use world footage."}`,
+How good ones are made:
+- The words decide. First ask what a viewer would picture when they hear this line, then take the simplest way to show it. If you can't say why it is there, use none.
+- One thing at a time. act is none on most moments; it is for the two or three lines where the words themselves say that something breaks, disappears, grows or changes.
+- Footage of the very thing they talk about beats every effect.
+- It builds: calm at the start, the biggest picture on the punchline.
+- The world changes with the story and stays out of the way of it.
+- Illness, death or loss gets no joke: world dark, nothing else.
+${q.crowd ? "- Several people are in the picture and nobody is cut out: use world room or footage.\n" : ""}- No smileys, hearts or sparkles.`,
+    content: `${wish}What it is about: ${story.point}\nThe punchline is: "${q.lines.find((l) => l.n === story.punchline)?.text ?? ""}"\n\nThe moments:\n${moments.map((m, i) => `${i + 1}. "${m.line.text}"\n   title: ${m.title}\n   picture: ${m.see}`).join("\n")}${footage ? `\n\nWhat the user also filmed (world footage, or thing phone):\n${footage}` : "\n\nThere is no other footage, so don't use world footage."}`,
   });
+  let after = 0;
   const beats = got.beats.flatMap((b) => {
-    const l = q.lines.find((x) => x.n === b.line); if (!l) return [];
-    const w = l.words.find((x) => plain(x.text) === plain(b.on)) ?? l.words.find((x) => stem(plain(x.text)) === stem(plain(b.on.split(" ")[0] ?? ""))) ?? l.words[0];
+    const m = moments[b.moment - 1]; if (!m) return [];
+    const l = m.line, same = l.words.filter((x) => stem(plain(x.text)) === stem(plain(b.on.split(" ")[0] ?? ""))), w = same.find((x) => x.start >= after) ?? same[0] ?? l.words.find((x) => x.start >= after + 1) ?? l.words[0];
+    after = w.start;
     // an object nobody talks about is left out
-    const own = objectFile(b.object.trim()) ? b.object.trim() : objectFor(b.object), object = own && relates(own, l.text) ? own : objectFor(b.on, true) || objectFor(l.text, true);
-    if (b.thing === "stamp" && !b.words.trim()) b.words = b.items[0] ?? "";
-    return [blank({ ...b, start: w.start, on: w.text, object, look: b.show || see.get(l.n) || l.text, line: l })];
+    const own = objectFile(b.object.trim()) ? b.object.trim() : objectFor(b.object), object = own && (relates(own, `${l.text} ${m.title}`) || relates(own, story.point)) ? own : objectFor(b.on, true) || objectFor(l.text, true);
+    return [blank({ ...b, start: w.start, on: w.text, object, words: m.title, look: b.show || m.see || l.text, line: l, ai: true })];
   });
-  return { idea: seen.idea, ...signed(q, beats), usedAI: true };
+  return { idea: story.point, ...signed(q, beats), usedAI: true };
+}
+
+/** Thinks up a few versions and keeps the best one. It costs nothing but a little time. */
+export async function haveIdea(q: Ask, versions = isLocal() ? 3 : 1): Promise<Idea> {
+  // what comes closest to the words first: a small model loses the thread in a long list
+  const said = new Set(q.lines.flatMap((l) => l.words.map((w) => plain(w.text)).filter(telling).map(stem))), near = (s: Shown) => new Set(plain(s.what).split(" ").map(stem).filter((w) => w.length > 2 && said.has(w))).size;
+  const footage = q.shown.map((s) => ({ s, n: near(s) })).filter((x) => x.n || q.shown.length < 12).sort((a, b) => b.n - a.n).slice(0, 25).map((x) => `- ${x.s.what.slice(0, 110)}`).join("\n");
+  const wish = `${q.wish ? `The user asked: ${q.wish}\n\n` : ""}${q.fix ? `An earlier try had these problems, do better: ${q.fix}\n\n` : ""}`;
+  const all: Idea[] = []; let wrong: unknown;
+  for (const bold of [0.5, 0.8, 1].slice(0, versions)) { try { const v = await version(q, footage, wish, bold); if (v.beats.length >= Math.min(3, q.lines.length)) all.push(v); } catch (e) { wrong = e; } }
+  if (!all.length) throw wrong ?? new Error("no idea came out");
+  if (all.length < 2) return all[0];
+  const told = (v: Idea) => v.beats.map((b) => { const say = q.lines.flatMap((l) => l.words).filter((w) => w.start >= b.start - 0.1 && w.start < b.end - 0.1).map((w) => w.text).join(" "); return `  "${say}" -> title "${b.words}"${b.world === "room" ? "" : `, behind them: ${b.clip || b.photo ? b.photo?.about || q.shown.find((s) => s.asset.id === b.clip?.assetId)?.what.slice(0, 60) || "footage" : b.world}`}${b.act === "none" ? "" : `, the speaker: ${ACTS[b.act].split(".")[0]}`}${b.thing === "none" ? "" : `, ${b.thing} ${b.object}`}`; }).join("\n");
+  const scores = await askStructured(Verdict, {
+    effort: "low", maxTokens: 700, system: "You decide which version of a short video goes online. You are hard to please: you hate random effects, empty titles and pictures that have nothing to do with the words. You love a story that builds to its punchline.",
+    content: `What is said:\n${numbered(q.lines)}\n\n${all.map((v, i) => `VERSION ${i + 1}\n${told(v)}`).join("\n\n")}`,
+  }).then((r) => r.scores, () => []);
+  const worth = (i: number) => { const s = scores.find((x) => x.version === i + 1); return (s ? s.clear + s.fits * 1.5 + s.fun : 0) + strength(all[i], q) * 3; };
+  const order = all.map((_, i) => i).sort((a, b) => worth(b) - worth(a));
+  console.log("versions:", order.map((i) => `${i + 1} (${worth(i).toFixed(1)})`).join(", "));
+  return all[order[0]];
+}
+/** What can be counted: titles that say something, pictures that show the real thing, and no long stretch without a change. */
+function strength(v: Idea, q: Ask): number {
+  const n = v.beats.length || 1, long = v.beats.reduce((t, b) => t + Math.max(0, b.end - b.start - 3.2), 0);
+  return v.beats.filter((b) => b.words.split(" ").length > 1).length / n + v.beats.filter((b) => b.clip || b.object).length / n - (long / q.seconds) * 2;
 }
 
 // ---------- without AI ----------
@@ -304,7 +327,7 @@ export function plainIdea(q: Ask): Idea {
 
 // ---------- making it hold up ----------
 
-type Draft = StageBeat & { look: string; line: Line };
+type Draft = StageBeat & { look: string; line: Line; /** Thought up by the AI. */ ai?: boolean };
 const blank = (o: Partial<Draft> & { start: number; line: Line; look: string }): Draft => ({
   end: 0, on: "", world: "room", act: "none", thing: "none", object: "", words: "", where: "behind", voice: "loud", items: [], from: 0, to: 0, color: "", ...o,
 });
@@ -318,28 +341,23 @@ const WANTS: StageThing[] = ["one", "big", "tiny", "giant", "rain", "orbit"];
 
 /** Whatever came up with the beats: makes sure each one can be drawn, reads well, and isn't the one before again. */
 function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
-  const said = new Set(q.lines.flatMap((l) => l.words.map((w) => stem(plain(w.text)))).filter((w) => w.length > 2)), usedClips = new Set<string>(), acts = new Map<StageAct, number>(), things = new Map<StageThing, number>(), out: Draft[] = [], moves = new Set<StageMotion>(), free = keys(MOTIONS).sort(() => Math.random() - 0.5);
+  const said = new Set(q.lines.flatMap((l) => l.words.map((w) => stem(plain(w.text)))).filter((w) => w.length > 2)), usedClips = new Set<string>(), acts = new Map<StageAct, number>(), things = new Map<StageThing, number>(), out: Draft[] = [];
   let colour = 0, rooms = 0; const shownWords = new Set<string>();
-  // the objects and the opening this very speech had before stay out
-  const twin = past().filter((p) => p.of === clipKey(q.lines)).slice(-3), had = new Set(twin.flatMap((p) => p.did.flatMap((x) => x.split(" + ").map((y) => y.split(" ")[1]).filter(Boolean)))), opened = new Set(twin.flatMap((p) => (p.open ?? "").split(" ")).filter((x) => x !== "none"));
   // a line that brings its own picture fills a stretch in which nothing would change
   const fill = q.lines.filter((l) => !drafts.some((d) => d.line === l)).flatMap((l) => {
     const keyed = l.words.filter((w) => telling(w.text)), w = keyed.find((x) => objectFor(x.text, true)) ?? keyed.sort((a, b) => b.text.length - a.text.length)[0]; if (!w) return [];
     const object = objectFor(w.text, true), next = drafts.map((d) => d.start).filter((s) => s > w.start).sort((a, b) => a - b)[0] ?? q.seconds;
-    return next - w.start < 1.3 ? [] : [{ ...blank({ start: w.start, on: w.text, line: l, look: l.text, words: w.text, object, thing: object ? pick(["one", "big"] as const) : "none", world: "color" }), extra: true }];
+    return next - w.start < 1.3 ? [] : [{ ...blank({ start: w.start, on: w.text, line: l, look: l.text, words: w.text, object, thing: object ? "one" : "none", world: "room" }), extra: true }];
   });
   for (const d of [...drafts, ...fill].sort((a, b) => a.start - b.start) as (Draft & { extra?: boolean })[]) {
     const b = { ...d, start: Math.max(0, d.start - 0.06), items: d.items.map((s) => s.trim()).filter(Boolean).slice(0, 5) }, last = out[out.length - 1];
     if (last && b.start - last.start < (b.extra ? 2.4 : 1.05)) continue;
     delete b.extra;
     // what it needs to be drawn
-    // seen in an earlier edit of this: gone where something else happens, and otherwise it turns up in another way
-    if (b.object && had.has(b.object)) {
-      const seen = twin.flatMap((p) => p.did).join(" "), ways = (["rain", "giant", "tiny", "big", "one", "orbit"] as const).filter((w) => !seen.includes(`${w} ${b.object}`) && w !== last?.thing);
-      if (b.act !== "none" || !ways.length) b.object = ""; else if (WANTS.includes(b.thing)) b.thing = ways[0];
-    }
     if (WANTS.includes(b.thing) && !b.object) b.thing = "none";
-    if (b.act === "none") { const cue = CUES.find(([r]) => r.test(b.line.text)), left = cue?.[1].filter((x) => !acts.get(x) && !twin.some((p) => p.did.some((y) => y.includes(x)))); if (left?.length && !["giant", "phone", "list", "board"].includes(b.thing)) b.act = left[0]; }
+    // what happens to the speaker comes from the words themselves, or it is only an effect
+    if (!["none", "freeze", "shake"].includes(b.act) && !CUES.some(([r, does]) => does.includes(b.act) && r.test(b.line.text))) b.act = "none";
+    if (last && last.act !== "none" && b.ai) b.act = "none";
     if ((b.thing === "pile" || b.thing === "less" || b.thing === "list" || b.thing === "board") && b.items.length < 2) b.thing = b.object ? "one" : "none";
     // labels are about what was said, not a description of the picture
     if (b.items.length && b.items.filter((s) => plain(s).split(" ").some((w) => said.has(stem(w)))).length < b.items.length / 2) { b.items = []; b.thing = b.object ? "one" : "none"; }
@@ -348,7 +366,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     if (b.thing === "count" && !(Number.isFinite(b.to) && b.from !== b.to)) b.thing = "none";
     if (b.thing === "meter") { b.from = Math.max(0, Math.min(100, b.from)); b.to = Math.max(0, Math.min(100, b.to)); if (Math.abs(b.from - b.to) < 15) { b.from = 15; b.to = 100; } }
     // big words are the speaker's own, few, and not the ones just seen
-    b.words = b.words.trim() ? keyWords(b.line, b.on, b.words) : "";
+    b.words = b.ai ? titled(b.words, said, b.line) || pair(keyWords(b.line, b.on, b.words)) : b.words.trim() ? pair(keyWords(b.line, b.on, b.words)) : "";
     const root = b.words.split(" ").map((w) => stem(plain(w))).join(" "); if (root && shownWords.has(root)) b.words = "";
     if (b.thing === "stamp" && !b.words) b.thing = "none";
     if (["pile", "less", "list", "board", "versus"].includes(b.thing) && b.thing !== "pile" && b.thing !== "less") b.words = "";
@@ -363,7 +381,6 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     if (b.act === "delete") { if (last?.world === "empty" || !last && b.start < 0.4) b.act = "none"; b.world = "empty"; }
     // the checkerboard only makes sense when something was wiped away
     if (b.world === "empty" && b.act !== "delete" && b.act !== "vanish") b.world = "color";
-    if (!last && opened.has(b.act)) b.act = "none";
     // not a joke: the person, the light and their words
     if (HEAVY.test(b.line.text)) { b.act = "none"; b.thing = "none"; b.object = ""; b.items = []; b.words = ""; delete b.clip; delete b.photo; b.world = q.crowd ? "room" : "dark"; if (!last || last.world !== b.world) out.push(b); continue; }
     // several people: the picture itself moves, and there is no "behind them"
@@ -375,7 +392,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
       if (!["footage", "photo"].includes(b.world) || b.act !== "none") b.world = b.act !== "none" && b.act !== "grow" ? "color" : "room";
     }
     // their own room is where they come back to, not where they stay
-    if (!q.crowd && b.world === "room" && (last?.world === "room" || rooms >= Math.max(1, Math.round(drafts.length / 3)) || (!last && opened.has("room")))) b.world = last?.world === "color" ? "dark" : "color";
+    if (!q.crowd && b.world === "room" && (last?.world === "room" || rooms >= Math.max(1, Math.round(drafts.length / 3)))) b.world = last?.world === "color" ? "dark" : "color";
     if (b.world === "room" && ["slices", "vanish", "shrink", "flip", "bend"].includes(b.act)) b.world = last?.world === "color" ? "dark" : "color"; // they are still sitting in the picture of the room
     if (b.world === "room") rooms++;
     // not the same again
@@ -389,7 +406,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     if (b.thing === "none" && b.act === "none" && !b.words && !b.clip && !b.photo) b.words = keyWords(b.line, b.on, "");
     if (last && b.world === "room" && last.world === "room" && b.thing === "none" && b.act === "none" && !b.words) continue; // nothing happens: let the last one go on
     if (b.world === "color") b.color = hand.palette[colour++ % hand.palette.length];
-    if (["one", "big", "tiny"].includes(b.thing)) { if (!b.motion || moves.has(b.motion)) b.motion = free.find((m) => !moves.has(m)) ?? "drop"; moves.add(b.motion); }
+    if (["one", "big", "tiny"].includes(b.thing)) { b.motion ||= "drop"; }
     // over a busy picture words have to earn their place
     if (q.crowd && b.words && b.thing === "none" && b.act === "none" && !/\d/.test(b.words) && last?.words) b.words = "";
     if (q.crowd && last && b.world === "room" && b.thing === "none" && b.act === "none" && !b.words) continue;
@@ -405,7 +422,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
   if (out[0].start > 2.6) out.unshift(blank({ start: 0, line: q.lines[0], look: "", words: q.lines[0].words.filter((x) => telling(x.text)).slice(0, 3).map((x) => x.text).join(" ") }));
   out[0].start = 0;
   out.forEach((b, i) => { b.end = i + 1 < out.length ? out[i + 1].start : q.seconds; });
-  return out.map(({ look: _, line: __, ...b }) => ({ ...b, start: Math.round(b.start * 1000) / 1000, end: Math.round(b.end * 1000) / 1000 }));
+  return out.map(({ look: _, line: __, ai: ___, ...b }) => ({ ...b, start: Math.round(b.start * 1000) / 1000, end: Math.round(b.end * 1000) / 1000 }));
 }
 
 // ---------- looking at the result ----------

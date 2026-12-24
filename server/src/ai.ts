@@ -79,14 +79,14 @@ export function forgetAnswers() {
 /** One question that must be answered with JSON matching `schema`, by whichever AI is in use. */
 export async function askStructured<S extends z.ZodType>(
   schema: S,
-  opts: { system: string; content: Anthropic.Beta.BetaContentBlockParam[] | string; effort?: "low" | "medium" | "high"; maxTokens?: number; /** Keep the answer on disk, so a job that stops halfway doesn't pay for it twice. */ keep?: boolean },
+  opts: { system: string; content: Anthropic.Beta.BetaContentBlockParam[] | string; effort?: "low" | "medium" | "high"; maxTokens?: number; /** How adventurous the free AI may be, 0 to 1. */ temperature?: number; /** Keep the answer on disk, so a job that stops halfway doesn't pay for it twice. */ keep?: boolean },
 ): Promise<z.infer<S>> {
   const file = opts.keep ? answerFile([isLocal() ? localModel() : MODEL, opts.effort, opts.system, opts.content, z.toJSONSchema(schema)]) : null;
   if (file && fs.existsSync(file)) {
     try { return schema.parse(JSON.parse(fs.readFileSync(file, "utf8"))); } catch { fs.rmSync(file, { force: true }); }
   }
   if (isLocal()) {
-    const out = await askLocal(schema, { system: opts.system, content: opts.content, think: (opts.effort ?? "medium") !== "low", maxTokens: opts.maxTokens });
+    const out = await askLocal(schema, { system: opts.system, content: opts.content, think: (opts.effort ?? "medium") !== "low", maxTokens: opts.maxTokens, temperature: opts.temperature });
     if (file) fs.writeFileSync(file, JSON.stringify(out));
     return out;
   }

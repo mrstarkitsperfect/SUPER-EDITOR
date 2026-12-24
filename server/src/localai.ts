@@ -102,7 +102,7 @@ async function once(messages: Message[], format: unknown, most: number, temperat
   return text;
 }
 
-export function askLocal<S extends z.ZodType>(schema: S, o: { system: string; content: Anthropic.Beta.BetaContentBlockParam[] | string; think?: boolean; maxTokens?: number }): Promise<z.infer<S>> {
+export function askLocal<S extends z.ZodType>(schema: S, o: { system: string; content: Anthropic.Beta.BetaContentBlockParam[] | string; think?: boolean; maxTokens?: number; temperature?: number }): Promise<z.infer<S>> {
   return inLine(async () => {
     if (!found.model) await findLocal();
     if (!found.model) throw new Error(found.problem!);
@@ -119,7 +119,7 @@ export function askLocal<S extends z.ZodType>(schema: S, o: { system: string; co
     const shape = bounded(format);
     let last: Error | null = null;
     // small models slip now and then: once more, a little bolder, is nearly always enough
-    for (const temp of [0.3, 0.7]) {
+    for (const temp of o.temperature ? [o.temperature, 0.4] : [0.3, 0.7]) {
       try {
         const text = await once(messages, shape, most, temp);
         // to see what it was asked and what it said, when an edit comes out strange
