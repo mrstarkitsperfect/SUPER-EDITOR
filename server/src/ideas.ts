@@ -85,7 +85,7 @@ function keyWords(line: Line, on: string, asked: string): string {
 /** A title as the editor wrote it: a comment may use its own words ("oh no, it's mom"), a description of the video may not. */
 function titled(asked: string): string {
   const t = asked.replace(/[“”"*#_]/g, "").replace(/[.,;:\s]+$/, "").trim(), n = t.split(/\s+/).filter(Boolean).length;
-  return !t || n > 4 || t.length > 30 || (n === 1 && t.length < 5) || /\b(?:speaker|narrator|person|man|woman|video|clip|footage|scene|viewer|intro|outro|set-?up|punch ?line)\b/i.test(t) || SWEAR.test(t) ? "" : t;
+  return !t || n > 4 || /(?:\.\.\.|…)$/.test(asked.trim()) && n < 2 || t.length > 30 || (n === 1 && t.length < 5) || /^an? /i.test(t) || /\b(?:speaker|narrator|person|man|woman|video|clip|footage|scene|viewer|intro|outro|set-?up|punch ?line)\b/i.test(t) || SWEAR.test(t) ? "" : t;
 }
 const SWEAR = /\b(?:ass|asses|damn|shit\w*|fuck\w*|bitch\w*|hell)\b/i;
 /** What a line asks for by itself, when nobody thought of anything happening there. */
@@ -95,6 +95,8 @@ const STRONG: [RegExp, StageAct][] = [
   [/\b(?:everybody|everyone|all of (?:us|them|y'all))\b/i, "copies"],
   [/\b(?:irritated|furious|so mad|scream\w*|shock\w*|freezing|so (?:salty|loud|cold|angry))\b/i, "shake"],
 ];
+/** Words that are a picture by themselves: someone who counts turns into numbers, pressure fills a bar. */
+const COUNTED = /\b(?:count(?:ing|ed)|calculat\w*|scores?|maths?|numbers|algorithm\w*|percent)\b/i, FILLED = /\b(?:blood pressure|patience|battery|energy|exhausted|so tired|stress\w*|losing it)\b/i;
 const LOTS = /\b(?:so|too|way too|so much|so many|a lot of|all th(?:is|at|ese|ose)|everywhere)\b/i;
 /** Things nobody should get a gag over. */
 const HEAVY = /\b(?:died|dies|dying|dead|death|passed away|funeral|grave|cancer|tumou?r|diabet\w*|amputat\w*|stroke|heart attack|hospital|surgery|miscarr\w*|abus\w*|suicid\w*|overdos\w*|depress\w*|divorced?|grie[fv]\w*|crying|cried|murder\w*|killed|shot|assault\w*)\b/i;
@@ -139,6 +141,16 @@ export function findShown(show: string, all: Shown[], used: Set<string>): Shown 
   return top >= 0.75 ? best : null;
 }
 
+/** "My family" said over somebody else's family is worse than no footage. */
+const WHO = /^(?:famil\w*|mom\w*|mother|dad\w*|father|parents?|brother|sister|son|daughter|cousin|aunt|uncle|grand\w+|husband|wife|kids?|child\w*|baby|friends?|boys?|girls?|m[ae]n|wom[ae]n|people|team|everyone|everybody)s?$/i;
+/** Footage of a thing the line names. Only the very word counts: "cooked" is not a tray of cookies. */
+function realShown(line: Line, all: Shown[], used: Set<string>): Shown | null {
+  for (const w of line.words.map((x) => plain(x.text)).filter((x) => telling(x) && objectFor(x, true) && !WHO.test(x)).sort((a, b) => b.length - a.length)) {
+    const s = findShown(w, all.filter((x) => !used.has(x.asset.id) && new RegExp(`\\b${w.replace(/\W/g, "")}\\b`, "i").test(x.what)), used); if (s) return s;
+  }
+  return null;
+}
+
 // ---------- the AI has the idea ----------
 
 const Story = z.object({
@@ -146,7 +158,7 @@ const Story = z.object({
   punchline: z.number().describe("number of the line that hits hardest"),
   moments: z.array(z.object({
     line: z.number().describe("number of the line it starts on"),
-    title: z.string().describe("one to three words the way a great editor would put them huge on screen: a phrase people would repeat, in the speaker's own words and tone. Never one dull word"),
+    title: z.string().describe("one to three words the way a great editor would put them huge on screen: a phrase people would repeat, in the speaker's own words and tone. Never one dull word, never a chapter heading like \"A Deep Question\""),
     see: z.string().describe("the one picture that lands this moment, literal and simple, at most 12 words"),
   })).describe("the beats of the story in order, about one for every two seconds. Every one moves it forward: set-up, build, turn, punchline"),
 });
@@ -356,25 +368,41 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
   let colour = 0, rooms = 0; const shownWords = new Set<string>();
   // a line that brings its own picture fills a stretch in which nothing would change
   const fill = q.lines.filter((l) => !drafts.some((d) => d.line === l)).flatMap((l) => {
+    // a line that counts, adds up or boils over is a moment nobody should skip
+    const big = q.crowd || !drafts[0]?.ai ? undefined : l.words.find((w) => COUNTED.test(w.text)), after = drafts.map((d) => d.start).filter((s) => s > (big?.start ?? 0)).sort((a, b) => a - b)[0] ?? q.seconds;
+    if (big && after - big.start > 0.9) return [blank({ start: big.start, on: big.text, line: l, look: l.text, ai: true })];
     const keyed = l.words.filter((w) => telling(w.text)), w = keyed.find((x) => objectFor(x.text, true)) ?? keyed.sort((a, b) => b.text.length - a.text.length)[0]; if (!w) return [];
     const object = objectFor(w.text, true), next = drafts.map((d) => d.start).filter((s) => s > w.start).sort((a, b) => a - b)[0] ?? q.seconds;
     return next - w.start < 1.3 || (!object && drafts[0]?.ai) ? [] : [{ ...blank({ start: w.start, on: w.text, line: l, look: l.text, words: drafts[0]?.ai ? "" : w.text, object, thing: object ? "one" : "none", world: "room" }), extra: true }];
   });
   for (const d of [...drafts, ...fill].sort((a, b) => a.start - b.start) as (Draft & { extra?: boolean })[]) {
     const b = { ...d, start: Math.max(0, d.start - 0.06), items: d.items.map((s) => s.trim()).filter(Boolean).slice(0, 5) }, last = out[out.length - 1];
+    // the numbers come when the counting is said
+    const count = b.ai && last && !q.crowd ? b.line.words.find((w) => COUNTED.test(w.text)) : undefined;
+    if (count && count.start > b.start && b.start - last.start < 1.05) { b.start = Math.min(count.start - 0.06, last.start + 1.05); b.on = count.text; }
     if (last && b.start - last.start < (b.extra ? 2.4 : 1.05)) continue;
     delete b.extra;
     // what it needs to be drawn
     if (WANTS.includes(b.thing) && !b.object) b.thing = "none";
     // what happens to the speaker comes from the words themselves, or it is only an effect
     if (!["none", "freeze", "shake"].includes(b.act) && !CUES.some(([r, does]) => does.includes(b.act) && r.test(b.line.text))) b.act = "none";
-    if (b.ai && last && b.act === "none" && !["giant", "phone", "list", "board", "versus", "count", "meter"].includes(b.thing) && [...acts].filter(([k]) => k !== "none").length < q.seconds / 7) b.act = STRONG.find(([r]) => r.test(b.line.text))?.[1] ?? "none";
-    if (last && last.act !== "none" && b.ai) b.act = "none";
+    if (b.ai && last && b.act === "none" && !["giant", "phone", "list", "board", "versus", "count", "meter"].includes(b.thing) && [...acts].filter(([k]) => k !== "none").length < q.seconds / 4) { const does = STRONG.find(([r, a]) => r.test(b.line.text) && !acts.get(a))?.[1]; if (does && !HEAVY.test(b.line.text)) b.act = does; }
+    // twice in a row only when the words ask for two different things
+    if (last && last.act !== "none" && b.ai && !STRONG.some(([r, a]) => a === b.act && a !== last.act && r.test(b.line.text))) b.act = "none";
+    if (b.ai && last && !q.crowd && b.act === "none" && ["none", "one", "big", "tiny"].includes(b.thing) && !HEAVY.test(b.line.text)) {
+      if (COUNTED.test(b.line.text) && !things.get("count") && !out.some((x) => x.world === "numbers")) { b.world = "numbers"; b.thing = "count"; b.from = 0; b.to = 100; b.object = ""; b.words = b.line.words.find((w) => COUNTED.test(w.text))!.text.replace(/[.,!?]+$/, ""); }
+      else if (FILLED.test(b.line.text) && !things.get("meter")) { b.thing = "meter"; b.from = 15; b.to = 100; }
+      // something they filmed beats a coloured wall
+      else if (["color", "dark", "room", "photo"].includes(b.world) && last.world !== "footage" && usedClips.size < Math.max(1, Math.round(q.seconds / 7))) {
+        const real = realShown(b.line, q.shown, usedClips);
+        if (real) { b.world = "footage"; b.look = real.what; }
+      }
+    }
     if (b.ai && b.object && ["one", "big"].includes(b.thing) && LOTS.test(b.line.text) && !things.get("rain")) b.thing = "rain";
     if ((b.thing === "pile" || b.thing === "less" || b.thing === "list" || b.thing === "board") && b.items.length < 2) b.thing = b.object ? "one" : "none";
     // labels are about what was said, not a description of the picture
     if (b.items.length && b.items.filter((s) => plain(s).split(" ").some((w) => said.has(stem(w)))).length < b.items.length / 2) { b.items = []; b.thing = b.object ? "one" : "none"; }
-    if (b.thing === "meter" && !/\d|\b(?:hours?|minutes?|seconds?|days?|half|full|empty|more|less|most|percent|almost|energy|patience|battery|time|scores?|points|level|too much|enough|tired)\b/i.test(b.line.text)) b.thing = b.object ? "one" : "none";
+    if (b.thing === "meter" && !/\d|\b(?:hours?|minutes?|seconds?|days?|half|full|empty|more|less|most|percent|almost|energy|patience|battery|time|scores?|points|level|too much|enough|tired|pressure|stress\w*|losing it)\b/i.test(b.line.text)) b.thing = b.object ? "one" : "none";
     if (b.thing === "versus" && b.items.length !== 2) b.thing = "none";
     if (b.thing === "count" && !(Number.isFinite(b.to) && b.from !== b.to)) b.thing = "none";
     if (b.thing === "meter") { b.from = Math.max(0, Math.min(100, b.from)); b.to = Math.max(0, Math.min(100, b.to)); if (Math.abs(b.from - b.to) < 15) { b.from = 15; b.to = 100; } }
@@ -385,7 +413,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     if (["pile", "less", "list", "board", "versus"].includes(b.thing) && b.thing !== "pile" && b.thing !== "less") b.words = "";
     // the place behind them
     if (b.world === "footage" || b.thing === "phone") {
-      const f = findShown(b.look, q.shown, usedClips) ?? findShown(b.line.text, q.shown, usedClips);
+      const f = findShown(b.look, q.shown, usedClips) ?? findShown(b.line.text, q.shown, usedClips) ?? realShown(b.line, q.shown, usedClips);
       if (f) { usedClips.add(f.asset.id); b.clip = { assetId: f.asset.id, at: f.at }; }
       else { if (b.world === "footage") b.world = q.photos ? "photo" : "color"; if (b.thing === "phone") b.thing = "none"; }
     }
