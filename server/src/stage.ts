@@ -434,7 +434,7 @@ export function drawStage(f: Frame) {
     turning(f, i, n.p / 0.24, () => world(f, old));
   }
   if (whole) { person(f, n); x.restore(); x.save(); }
-  if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent)); behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left, under: b.thing === "meter" && f.W < f.H, hat: b.motion === "hat" && ["one", "big", "tiny"].includes(b.thing) ? Math.min(f.W, f.H) * (b.thing === "big" ? 0.3 : 0.24) : 0 }); }
+  if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = (!whole || b.act === "shrink" || b.act === "vanish") && (b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent))); behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left, under: b.thing === "meter" && f.W < f.H, hat: b.motion === "hat" && ["one", "big", "tiny"].includes(b.thing) ? Math.min(f.W, f.H) * (b.thing === "big" ? 0.3 : 0.24) : 0 }); }
   thingsBehind(f, n);
   if (!whole) person(f, n);
   x.restore();

@@ -13,6 +13,7 @@ import { aiEnabled, askStructured } from "./ai.ts";
 import { DEFAULT_COLOR, mainTrack, splitAt, timelineWords, type Ctx } from "./engine.ts";
 import { ffmpegPath, frameJpeg, HDR_TO_SDR, probe, thumbnail } from "./ffmpeg.ts";
 import { turnVideo } from "./storage.ts";
+import { heads } from "./faces.ts";
 import { grab } from "./grab.ts";
 import { haveIdea, lookOver, remember, objectFile, plainIdea, toLines, type Ask, type Idea, type Shown } from "./ideas.ts";
 import { frameSize, renderTimeline } from "./render.ts";
@@ -65,27 +66,23 @@ async function photoOf(about: string, tall: boolean, names: Set<string>): Promis
 
 // ---------- who is in the picture ----------
 
-const Look = z.object({
-  heads: z.enum(["up", "left", "right", "down"]).describe("which way the tops of people's heads point in the pictures. up = upright, normal. left or right = everybody lies on their side"),
-  who: z.enum(["one person talking to the camera", "several people", "no person close by"]).describe("who is in the pictures"),
-});
+const Who = z.object({ who: z.enum(["one person talking to the camera", "several people", "no person close by"]).describe("who is in the pictures") });
 /** Looks at a clip once: is it upright, and is it one person who can be cut out? Turns it when it was filmed sideways. */
 export async function watch(a: MediaAsset): Promise<void> {
-  if (a.onePerson !== undefined || a.design || a.photo || a.hasVideo === false) return;
-  if (a.story?.kind === "confessional") { a.onePerson = true; return; } // watched before, for a story
-  if (!aiEnabled()) return;
+  if (a.alone !== undefined || a.design || a.photo || a.hasVideo === false) return;
   try {
-    const ask = async (vf?: string) => {
-      const stills = await Promise.all([0.2, 0.5, 0.8].map((k) => frameJpeg(assetPath(a), a.duration * k, 480, vf && `${vf},scale=480:-2`)));
-      return askStructured(Look, { effort: "low", maxTokens: 400, system: "You sort video clips by looking at three stills of each.", content: [...stills.map((s) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: s.toString("base64") } })), { type: "text" as const, text: "Three stills of one clip. Which way do the heads point, and who is in it?" }] });
-    };
-    let r = await ask();
-    if (r.heads !== "up") {
-      // turned for a second look first: only when that is upright was it really sideways
-      const by = r.heads === "left" ? 90 : r.heads === "right" ? 270 : 180, again = await ask(by === 90 ? "transpose=1" : by === 270 ? "transpose=2" : "hflip,vflip");
-      if (again.heads === "up") { await turnVideo(a, by); r = again; }
-    }
-    a.onePerson = r.who === "one person talking to the camera"; save();
+    const look = (width: number, at: number[]) => Promise.all(at.map((k) => frameJpeg(assetPath(a), a.duration * k, width)));
+    // faces say it best: the small AI calls a table lying on its side upright
+    const h = await heads(await look(640, [0.1, 0.3, 0.5, 0.7, 0.9])).catch((e) => { console.warn("faces:", (e as Error).message); return null; });
+    if (h?.turn) { await turnVideo(a, h.turn); console.log("turned a sideways clip:", h.turn); }
+    if (a.story?.kind === "confessional") a.alone = true; // watched before, for a story
+    else if (h && h.seen >= 2) a.alone = h.people === 1 && h.size > 0.06;
+    else if (aiEnabled()) {
+      const stills = await look(480, [0.2, 0.5, 0.8]);
+      const r = await askStructured(Who, { effort: "low", maxTokens: 300, system: "You sort video clips by looking at three stills of each.", content: [...stills.map((s) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: s.toString("base64") } })), { type: "text" as const, text: "Three stills of one clip. Who is in it?" }] });
+      a.alone = r.who === "one person talking to the camera";
+    } else return;
+    save();
   } catch (e) { console.warn("looking at the clip:", (e as Error).message); }
 }
 
@@ -145,7 +142,7 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
     const [W, H] = frameSize(tl.aspect, 1080), info = await probe(base.file), fps = info.fps || 30, tall = W < H;
     const mine = new Set(mainTrack(tl).items.flatMap((i) => (i.type === "clip" && i.assetId && i.start < to && i.start + i.duration > from ? [i.assetId] : [])));
     const names = new Set(ctx.media.flatMap((m) => m.story?.people ?? []).flatMap((n) => n.toLowerCase().split(/\s+/)));
-    const crowd = mine.size > 0 && [...mine].some((k) => ctx.media.find((m) => m.id === k)?.onePerson === false);
+    const crowd = mine.size > 0 && [...mine].some((k) => ctx.media.find((m) => m.id === k)?.alone === false);
     const q: Ask = { crowd, lines, seconds, shown: footage(ctx, mine, words.map((w) => w.text)), wish: ask.wish, photos: true };
     // photos are fetched first: a moment that was nothing but a photo nobody has goes, and the ones around it last longer
     const photos = async (i: Idea): Promise<Idea> => {
