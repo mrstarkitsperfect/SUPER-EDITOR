@@ -1,5 +1,6 @@
 // The free AI: a model that runs on this computer through Ollama. Nothing leaves the computer and nothing is billed.
 import type Anthropic from "@anthropic-ai/sdk";
+import fs from "node:fs";
 import { z } from "zod";
 
 const URL_ = (process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/$/, "");
@@ -119,7 +120,12 @@ export function askLocal<S extends z.ZodType>(schema: S, o: { system: string; co
     let last: Error | null = null;
     // small models slip now and then: once more, a little bolder, is nearly always enough
     for (const temp of [0.3, 0.7]) {
-      try { return schema.parse(JSON.parse(await once(messages, shape, most, temp))) as z.infer<S>; }
+      try {
+        const text = await once(messages, shape, most, temp);
+        // to see what it was asked and what it said, when an edit comes out strange
+        if (process.env.STYLECUT_AI_LOG) fs.appendFileSync(process.env.STYLECUT_AI_LOG, JSON.stringify({ asked: messages.map((m) => m.content), pictures: messages.filter((m) => m.images).length, said: text }) + "\n");
+        return schema.parse(JSON.parse(text)) as z.infer<S>;
+      }
       catch (e) { last = e instanceof z.ZodError || e instanceof SyntaxError ? new Error("The free AI gave an answer that couldn't be used") : (e as Error); if (/Ollama is running/.test(last.message)) break; }
     }
     throw last!;

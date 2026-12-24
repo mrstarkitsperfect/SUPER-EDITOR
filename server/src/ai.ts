@@ -70,10 +70,10 @@ function count(u: { input_tokens: number; output_tokens: number; cache_read_inpu
 
 // ---------- answers already paid for ----------
 
-const answerFile = (key: unknown) => path.join(DIRS.answers, `${createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 32)}.json`);
+const answerFile = (key: unknown) => path.join(DIRS.answers, `${isLocal() ? "free-" : ""}${createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 32)}.json`);
 /** Once a job is finished its answers go, so asking again gives a new take instead of the same one. */
 export function forgetAnswers() {
-  for (const f of fs.readdirSync(DIRS.answers)) fs.rmSync(path.join(DIRS.answers, f), { force: true });
+  for (const f of fs.readdirSync(DIRS.answers)) if (f.startsWith("free-") === isLocal()) fs.rmSync(path.join(DIRS.answers, f), { force: true });
 }
 
 /** One question that must be answered with JSON matching `schema`, by whichever AI is in use. */
