@@ -44,8 +44,13 @@ async function photoOf(about: string, tall: boolean, names: Set<string>): Promis
   try {
     const r = await fetch(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(words)}&license=cc0,pdm&mature=false&size=large&page_size=12${tall ? "&aspect_ratio=tall" : "&aspect_ratio=wide"}`, { signal: AbortSignal.timeout(12_000) });
     if (!r.ok) return null;
-    for (const hit of ((await r.json()) as { results: { url: string; title?: string; creator?: string; license: string; foreign_landing_url?: string }[] }).results.slice(0, 5)) {
-      if (!/^https:/.test(hit.url)) continue;
+    let tries = 0;
+    for (const hit of ((await r.json()) as { results: { url: string; title?: string; creator?: string; license: string; foreign_landing_url?: string; tags?: { name: string }[] | null }[] }).results) {
+      if (tries >= 4) break;
+      // only a photo that says it shows this; a search always finds something
+      const about = `${hit.title ?? ""} ${(hit.tags ?? []).map((t) => t.name).join(" ")}`.toLowerCase(), asked = words.split(" "), fits = asked.filter((w) => about.includes(w.replace(/(?:es|s)$/, ""))).length;
+      if (!/^https:/.test(hit.url) || fits < Math.max(1, Math.ceil(asked.length * 0.6)) || /\b(?:map|chart|diagram|logo|document|page|poster|drawing|illustration|engraving|plate|manuscript|newspaper|portrait)\b/.test(about)) continue;
+      tries++;
       const p = await fetch(hit.url, { signal: AbortSignal.timeout(20_000) }).then(async (x) => (x.ok && /^image\/(?:jpeg|png|webp)/.test(x.headers.get("content-type") ?? "") ? Buffer.from(await x.arrayBuffer()) : null)).catch(() => null);
       if (!p || p.length < 20_000 || p.length > 40e6) continue;
       const out = { file: `${base}.img`, credit: `${hit.title ?? words}${hit.creator ? `, ${hit.creator}` : ""} (${hit.license.toUpperCase()}) ${hit.foreign_landing_url ?? ""}`.trim() };
@@ -72,8 +77,12 @@ function draw(job: DesignJob, tell?: (p: number) => void): Promise<void> {
 }
 
 /** Everything the user filmed that says what it shows, best moments first. */
-function footage(ctx: Ctx, not: Set<string>): Shown[] {
-  return ctx.media.filter((m) => m.hasVideo !== false && !m.builtIn && !m.meme && !m.design && !not.has(m.id) && m.story?.kind !== "confessional" && m.story?.kind !== "unusable").flatMap((m) => {
+function footage(ctx: Ctx, not: Set<string>, said: string[]): Shown[] {
+  // the same recording can be in there twice, as a copy: that would put the speaker behind themselves
+  const saying = new Set(said.map((w) => w.toLowerCase())), twice = (m: MediaAsset) => { const has = new Set((m.transcript?.words ?? []).map((w) => w.text.toLowerCase())); return saying.size > 5 && [...saying].filter((w) => has.has(w)).length / saying.size > 0.8; };
+  // somebody talking says nothing about what there is to see, until it has been watched
+  const talks = (m: MediaAsset) => !m.story && (m.transcript?.words?.length ?? 0) / Math.max(1, m.duration) > 1.3;
+  return ctx.media.filter((m) => !twice(m) && !talks(m) && m.hasVideo !== false && !m.builtIn && !m.meme && !m.design && !not.has(m.id) && m.story?.kind !== "confessional" && m.story?.kind !== "unusable").flatMap((m) => {
     // nobody has watched it yet: its name and what is said in it have to do
     if (!m.story) return [{ asset: m, at: Math.max(0, m.duration * 0.3), what: `${m.name.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ")}. ${(m.transcript?.words ?? []).slice(0, 25).map((w) => w.text).join(" ")}` }];
     const best = m.story!.moments.slice(0, 2).map((x) => ({ asset: m, at: Math.max(0, Math.min(x.at, m.duration - 2)), what: `${x.what}. ${m.story!.summary}` }));
@@ -106,7 +115,7 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
     const [W, H] = frameSize(tl.aspect, 1080), info = await probe(base.file), fps = info.fps || 30, tall = W < H;
     const mine = new Set(mainTrack(tl).items.flatMap((i) => (i.type === "clip" && i.assetId && i.start < to && i.start + i.duration > from ? [i.assetId] : [])));
     const names = new Set(ctx.media.flatMap((m) => m.story?.people ?? []).flatMap((n) => n.toLowerCase().split(/\s+/)));
-    const q: Ask = { lines, seconds, shown: footage(ctx, mine), wish: ask.wish, photos: true };
+    const q: Ask = { lines, seconds, shown: footage(ctx, mine, words.map((w) => w.text)), wish: ask.wish, photos: true };
     const think = async (o: Ask): Promise<Idea> => {
       if (!aiEnabled()) return plainIdea(o);
       try { const r = await haveIdea(o); if (r.beats.length >= Math.min(3, lines.length)) return r; } catch (e) { console.warn("idea:", (e as Error).message); }

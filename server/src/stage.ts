@@ -85,11 +85,11 @@ function round(x: Ctx, a: number, b: number, w: number, h: number, r: number) { 
 /** Where the top of the head is, for words that sit behind it. */
 const crown = (f: Frame) => (f.box ? f.box.y : f.H * 0.34);
 /** Big words behind the person's head: as big as the frame allows, with the head covering a bit of the last line. */
-function behind(f: Frame, text: string, font: string, o: { color: string; second?: string; p: number; left: number }) {
-  const { x, W, H, hand } = f, top = H * (W < H ? 0.075 : 0.05), head = crown(f), look = hand.words;
-  const room = clamp(head - top + H * 0.075, H * 0.2, H * (W < H ? 0.4 : 0.6));
+function behind(f: Frame, text: string, font: string, o: { color: string; second?: string; p: number; left: number; under?: boolean; hat?: number }) {
+  const { x, W, H, hand } = f, top = H * ((W < H ? 0.075 : 0.05) + (o.under ? 0.045 : 0)), head = crown(f) - (o.hat ?? 0), look = hand.words;
+  const room = clamp(head - top + H * 0.022, H * 0.13, H * (W < H ? 0.4 : 0.6));
   const b = block(x, look === "bars" && font === FONT.heavy ? text : text.toUpperCase(), font, W * (look === "tilt" ? 0.86 : look === "bars" ? 0.84 : 0.93), room, { lines: W < H ? 4 : 3, gap: look === "bars" ? 0.3 : 0.1 });
-  const y = Math.max(top, Math.min(head + H * 0.055 - b.h, top + (room - b.h) * 0.7)), leave = clamp(o.left / 0.2);
+  const y = Math.max(top, Math.min(head + H * 0.02 - b.h, top + (room - b.h) * 0.7)), leave = clamp(o.left / 0.2);
   x.save();
   if (look === "tilt") { x.translate(W / 2, y + b.h / 2); x.rotate(hand.seed % 2 ? -0.09 : 0.09); x.translate(-W / 2, -y - b.h / 2); }
   put(x, b, W / 2, y, (l, lx0, ly, i) => {
@@ -254,9 +254,9 @@ function person(f: Frame, n: Now) {
 // ---------- things ----------
 
 /** Beside the head on the emptier side, or above it. */
-function side(f: Frame, size: number, other = false): { x: number; y: number } {
+function side(f: Frame, size: number, other = false, words = false): { x: number; y: number } {
   const { W, H } = f, mid = f.box ? f.box.x + f.box.w / 2 : W / 2, right = (mid <= W * 0.52) !== other;
-  return { x: right ? W - size * 0.56 - W * 0.02 : size * 0.56 + W * 0.02, y: W < H ? clamp(crown(f) + size * 0.12, H * 0.2, H * 0.52) : H * 0.36 };
+  return { x: right ? W - size * 0.56 - W * 0.02 : size * 0.56 + W * 0.02, y: W < H ? clamp(crown(f) + size * (words ? 0.58 : 0.12), H * 0.2, H * 0.56) : H * 0.36 };
 }
 function pictureOf(f: Frame, name: string, cx: number, cy: number, s: number, turn = 0) {
   const { x } = f, im = f.thing(name); if (!im) return;
@@ -293,7 +293,7 @@ function thingsFront(f: Frame, n: Now) {
   switch (b.thing) {
     case "rain": drops(f, n, true); return;
     case "one": case "tiny": case "big": {
-      const m = b.motion ?? "drop", s = Math.min(W, H) * (b.thing === "big" ? (tall ? 0.38 : 0.5) : b.thing === "tiny" ? 0.17 : tall ? 0.32 : 0.34), sd = side(f, s), left0 = sd.x < W / 2;
+      const m = b.motion ?? "drop", s = Math.min(W, H) * (b.thing === "big" ? (tall ? 0.38 : 0.5) : b.thing === "tiny" ? 0.17 : tall ? 0.32 : 0.34), sd = side(f, s, false, !!b.words), left0 = sd.x < W / 2;
       const at = b.thing === "big" && tall ? { x: left0 ? s * 0.44 : W - s * 0.44, y: H * 0.53 } : sd, len = p + left, cx = f.box ? f.box.x + f.box.w / 2 : W / 2, q = clamp(p / 0.4), to = left0 ? 1 : -1;
       let ax = at.x, ay = at.y, k = 1, turn = Math.sin(f.t * 2.2) * 0.07;
       const hop = (n: number, h: number) => Math.abs(Math.sin(n * Math.PI)) * h;
@@ -304,7 +304,7 @@ function thingsFront(f: Frame, n: Now) {
       if (m === "swing") { const L = H * 0.42; ax = at.x + Math.sin(f.t * 2.6) * L * 0.2; ay = at.y - (1 - Math.cos(Math.sin(f.t * 2.6) * 0.2)) * L - (1 - out3(q)) * H * 0.6; turn = -Math.sin(f.t * 2.6) * 0.3; x.save(); x.globalAlpha = gone; x.strokeStyle = "rgba(255,255,255,.75)"; x.lineWidth = 5 * u; x.beginPath(); x.moveTo(at.x, -20); x.lineTo(ax, ay - s * 0.35); x.stroke(); x.restore(); }
       if (m === "swell") k = mix(0.25, 1.35, inOut(p / (len * 0.8)));
       if (m === "wither") { k = mix(1.25, 0.18, inOut(p / (len * 0.85))) * back(p / 0.25); turn += Math.sin(f.t * 40) * 0.03; }
-      if (m === "chase") { const g = (p * 0.55) % 1; ax = mix(-s, W + s, g); ay = H * (tall ? 0.6 : 0.7) - hop(p * 2.6, H * 0.04); turn = Math.sin(p * 16) * 0.12; }
+      if (m === "chase") { const g = (p * 0.55) % 1; ax = mix(-s, W + s, g); ay = H * (tall ? 0.9 : 0.86) - hop(p * 2.6, H * 0.04); turn = Math.sin(p * 16) * 0.12; }
       if (m === "hat") { ax = cx; ay = crown(f) - s * 0.2 - (1 - back(q)) * H * 0.35; turn = Math.sin(f.t * 3) * 0.05; }
       if (m === "spin") { k = back(q); turn = f.t * 4.2; }
       if (m === "hit") { const g = clamp(p / 0.22); ax = g < 1 ? mix(left0 ? -s : W + s, cx - to * W * 0.16, g ** 2) : cx - to * W * 0.16 - to * out3((p - 0.22) / 0.5) * W * 0.18; ay = crown(f) + H * 0.07 + (g < 1 ? 0 : (clamp((p - 0.22) / 0.9) ** 2) * H * 0.7); turn = p * 7; }
@@ -429,7 +429,7 @@ export function drawStage(f: Frame) {
   else if (moved && n.p < 0.24 && old) {
     turning(f, i, n.p / 0.24, () => world(f, old));
   }
-  if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent)); behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left }); }
+  if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent)); behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left, under: b.thing === "meter" && f.W < f.H, hat: b.motion === "hat" && ["one", "big", "tiny"].includes(b.thing) ? Math.min(f.W, f.H) * (b.thing === "big" ? 0.3 : 0.24) : 0 }); }
   thingsBehind(f, n);
   person(f, n);
   x.restore();
