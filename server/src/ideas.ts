@@ -278,7 +278,7 @@ ${q.crowd ? "- Several people are in the picture and nobody is cut out: use worl
     after = w.start;
     // an object nobody talks about is left out
     // a word at the very end of a line leaves no time to see it: then it starts with the line
-    if (/[\u{1F464}-\u{1F46A}\u{1FAC2}]/u.test(b.object)) b.object = ""; // a grey outline of nobody
+    if (/[\u{1F464}-\u{1F46A}\u{1FAC2}\u{1F600}-\u{1F64F}\u{1F910}-\u{1F92F}\u{1F970}-\u{1F97A}]/u.test(b.object)) b.object = ""; // smileys and grey outlines of nobody
     const start = l.end - w.start < 1.3 && w.start - l.start < 4 ? l.start : w.start;
     const own = objectFile(b.object.trim()) ? b.object.trim() : objectFor(b.object), object = own && (relates(own, `${l.text} ${m.title}`) || relates(own, story.point)) ? own : objectFor(b.on, true) || objectFor(l.text, true);
     return [blank({ ...b, start, on: w.text, object, words: m.title, look: b.show || m.see || l.text, line: l, ai: true })];
@@ -293,7 +293,9 @@ export async function haveIdea(q: Ask, versions = isLocal() ? 3 : 1): Promise<Id
   const footage = q.shown.map((s) => ({ s, n: near(s) })).filter((x) => x.n || q.shown.length < 12).sort((a, b) => b.n - a.n).slice(0, 25).map((x) => `- ${x.s.what.slice(0, 110)}`).join("\n");
   const wish = `${q.wish ? `The user asked: ${q.wish}\n\n` : ""}${q.fix ? `An earlier try had these problems, do better: ${q.fix}\n\n` : ""}`;
   const all: Idea[] = []; let wrong: unknown;
-  for (const bold of [0.5, 0.8, 1].slice(0, versions)) { try { const v = await version(q, footage, wish, bold); if (v.beats.length >= Math.min(3, q.lines.length)) all.push(v); } catch (e) { wrong = e; } }
+  const t0 = Date.now();
+  // a busy computer can be ten times slower: then one good version has to do
+  for (const bold of [0.5, 0.8, 1].slice(0, versions)) { if (all.length && Date.now() - t0 > 75_000) break; try { const v = await version(q, footage, wish, bold); if (v.beats.length >= Math.min(3, q.lines.length)) all.push(v); } catch (e) { wrong = e; } }
   if (!all.length) throw wrong ?? new Error("no idea came out");
   if (all.length < 2) return all[0];
   const told = (v: Idea) => v.beats.map((b) => { const say = q.lines.flatMap((l) => l.words).filter((w) => w.start >= b.start - 0.1 && w.start < b.end - 0.1).map((w) => w.text).join(" "); return `  "${say}" -> title "${b.words}"${b.world === "room" ? "" : `, behind them: ${b.clip || b.photo ? b.photo?.about || q.shown.find((s) => s.asset.id === b.clip?.assetId)?.what.slice(0, 60) || "footage" : b.world}`}${b.act === "none" ? "" : `, the speaker: ${ACTS[b.act].split(".")[0]}`}${b.thing === "none" ? "" : `, ${b.thing} ${b.object}`}`; }).join("\n");

@@ -229,8 +229,8 @@ function person(f: Frame, n: Now) {
     case "shake": { const q = 11 * u * Math.exp(-Math.max(0, p - 1.2)); x.save(); x.translate(Math.sin(f.t * 61) * q, Math.cos(f.t * 47) * q); x.rotate(Math.sin(f.t * 53) * 0.006); stand(); x.restore(); return; }
     case "flip": { const q = inOut(p / 0.5) * (left < 0.4 ? inOut(left / 0.4) : 1); x.save(); x.translate(W / 2, H / 2); x.rotate(Math.PI * q); x.translate(-W / 2, -H / 2); stand(); x.restore(); return; }
     case "slices": {
-      // cut into strips that slide apart, and back together at the end
-      const q = back(p / 0.4) * clamp(left / 0.3), k = 7, h = H / k;
+      // cut into strips that slide apart, and back together before it gets tiring
+      const q = back(p / 0.4) * clamp(Math.min(left, 1.5 - p) / 0.3), k = 7, h = H / k;
       for (let r = 0; r < k; r++) { x.save(); x.beginPath(); x.rect(0, r * h, W, h + 1); x.clip(); x.translate((r % 2 ? 1 : -1) * q * W * (0.06 + 0.09 * rnd(r + 2)), 0); x.drawImage(who, 0, 0); x.restore(); }
       return;
     }
@@ -296,7 +296,7 @@ function thingsFront(f: Frame, n: Now) {
     case "rain": drops(f, n, true); return;
     case "one": case "tiny": case "big": {
       const m = b.motion ?? "drop", s = Math.min(W, H) * (b.thing === "big" ? (tall ? 0.33 : 0.5) : b.thing === "tiny" ? 0.17 : tall ? 0.27 : 0.34), sd = side(f, s, false, !!b.words), left0 = sd.x < W / 2;
-      const at = b.thing === "big" && tall ? { x: left0 ? s * 0.44 : W - s * 0.44, y: H * 0.56 } : sd, len = p + left, cx = f.box ? f.box.x + f.box.w / 2 : W / 2, q = clamp(p / 0.4), to = left0 ? 1 : -1;
+      const at = b.thing === "big" && tall ? { x: left0 ? s * 0.44 : W - s * 0.44, y: H * 0.65 } : sd, len = p + left, cx = f.box ? f.box.x + f.box.w / 2 : W / 2, q = clamp(p / 0.4), to = left0 ? 1 : -1;
       let ax = at.x, ay = at.y, k = 1, turn = Math.sin(f.t * 2.2) * 0.07;
       const hop = (n: number, h: number) => Math.abs(Math.sin(n * Math.PI)) * h;
       if (m === "drop") { const fall = clamp(p / 0.32), b2 = fall < 1 ? 0 : Math.sin(Math.min(Math.PI, (p - 0.32) * 11)) * Math.exp(-(p - 0.32) * 5) * s * 0.16; ay -= (1 - fall ** 2.2) * H * 0.55 + b2; turn += (1 - fall) * 0.7; }
@@ -439,7 +439,7 @@ export function drawStage(f: Frame) {
     turning(f, i, n.p / 0.24, () => world(f, old));
   }
   if (whole) { person(f, n); x.restore(); x.save(); }
-  if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = (!whole || (b.act === "shrink" && n.p < 2) || b.act === "vanish") && (b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent))); behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left, under: b.thing === "meter" && f.W < f.H, hat: b.motion === "hat" && ["one", "big", "tiny"].includes(b.thing) ? Math.min(f.W, f.H) * (b.thing === "big" ? 0.3 : 0.24) : 0 }); }
+  if (b.where === "behind" && b.words && b.thing !== "stamp" && b.thing !== "board" && b.thing !== "count" && (b.act !== "delete" || n.p > 0.8)) { const pale = (!whole || (b.act === "shrink" && n.p < 2) || b.act === "vanish") && (b.world === "empty" || b.world === "wall" || (b.world === "color" && light(b.color || f.accent))); { x.save(); if (again !== 1) { x.translate(cx, cy); x.scale(1 / again, 1 / again); x.translate(-cx, -cy); } behind(f, b.words, FONT[b.voice] ?? FONT.loud, { color: pale ? "#111216" : "#ffffff", second: b.world === "color" ? undefined : f.accent, p: b.act === "delete" ? n.p - 0.8 : n.p, left: n.left, under: b.thing === "meter" && f.W < f.H, hat: b.motion === "hat" && ["one", "big", "tiny"].includes(b.thing) ? Math.min(f.W, f.H) * (b.thing === "big" ? 0.3 : 0.24) : 0 }); x.restore(); } }
   thingsBehind(f, n);
   if (!whole) person(f, n);
   x.restore();
