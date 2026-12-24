@@ -38,7 +38,10 @@ const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60))
 
 /** Camera color match: channel gains, then contrast around mid grey. */
 export function colorFixFilter(f: ColorFix): string {
-  return `colorchannelmixer=rr=${f.r.toFixed(3)}:gg=${f.g.toFixed(3)}:bb=${f.b.toFixed(3)},eq=contrast=${f.contrast.toFixed(3)}:brightness=${f.brightness.toFixed(3)}:saturation=${(f.saturation ?? 1).toFixed(3)}`;
+  // ffmpeg refuses a gain above 2 (one stop brighter), so a bigger lift is done in two passes
+  const passes = Math.max(f.r, f.g, f.b) > 2 ? 2 : 1, gain = (x: number) => Math.pow(Math.max(0, x), 1 / passes).toFixed(3);
+  const lift = Array(passes).fill(`colorchannelmixer=rr=${gain(f.r)}:gg=${gain(f.g)}:bb=${gain(f.b)}`).join(",");
+  return `${lift},eq=contrast=${f.contrast.toFixed(3)}:brightness=${f.brightness.toFixed(3)}:saturation=${(f.saturation ?? 1).toFixed(3)}`;
 }
 
 /** ffmpeg filters for the main-audio fixes (empty string when nothing is on). */
