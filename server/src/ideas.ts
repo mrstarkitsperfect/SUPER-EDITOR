@@ -379,7 +379,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     const b = { ...d, start: Math.max(0, d.start - 0.06), items: d.items.map((s) => s.trim()).filter(Boolean).slice(0, 5) }, last = out[out.length - 1];
     // the numbers come when the counting is said
     const count = b.ai && last && !q.crowd ? b.line.words.find((w) => COUNTED.test(w.text)) : undefined;
-    if (count && count.start > b.start && b.start - last.start < 1.05) { b.start = Math.min(count.start - 0.06, last.start + 1.05); b.on = count.text; }
+    if (count && count.start > b.start && b.start - last.start < 1.05) { b.start = Math.min(count.start - 0.06, last.start + 1.08); b.on = count.text; }
     if (last && b.start - last.start < (b.extra ? 2.4 : 1.05)) continue;
     delete b.extra;
     // what it needs to be drawn
@@ -451,6 +451,7 @@ function tidy(drafts: Draft[], q: Ask, hand: StageHand): StageBeat[] {
     // over a busy picture words have to earn their place
     if (q.crowd && b.words && b.thing === "none" && b.act === "none" && !/\d/.test(b.words) && last?.words) b.words = "";
     if (q.crowd && last && b.world === "room" && b.thing === "none" && b.act === "none" && !b.words) continue;
+    if (b.world !== "photo") delete b.photo; // or it is waited for, and the moment goes when nobody has one
     if (b.words) shownWords.add(b.words.split(" ").map((w) => stem(plain(w))).join(" "));
     b.voice = hand.font;
     acts.set(b.act, (acts.get(b.act) ?? 0) + 1); things.set(b.thing, (things.get(b.thing) ?? 0) + 1);
