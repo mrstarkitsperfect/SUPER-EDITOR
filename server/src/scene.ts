@@ -185,6 +185,7 @@ export async function actOut(tl: Timeline, from: number, to: number, ctx: Ctx, t
     const first = v1.items.indexOf(was[0]);
     v1.items.splice(first, was.length, { id: id("it"), type: "clip", start: was[0].start, duration: r3(was.reduce((n, i) => n + i.duration, 0)), assetId: asset.id, srcIn: 0, zoom: 1, volume: 1, transitionIn: was[0].transitionIn } as ClipItem);
     if (tl.captions.style !== "none") tl.captions = { ...tl.captions, look: tl.captions.look ?? "box", accent: tl.captions.accent ?? idea.accent, position: "bottom" };
+    tl.audio ??= { channels: "stereo", gainDb: 0, normalize: true, denoise: false, voice: false };
     return { says: `Acted out ${Math.round(seconds)} seconds of talking. The idea: ${idea.idea}`, idea };
   } finally { for (const f of made) fs.rmSync(f, { force: true }); }
 }

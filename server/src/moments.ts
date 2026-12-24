@@ -63,6 +63,7 @@ export async function makeClips(asset: MediaAsset, found: ClipSuggestion[], para
     v1.items = [{ ...it, start: 0, srcIn: a, duration: b - a }]; ripple(v1);
     applyStyle(tl, { ...params, aspect: "9:16", captions: { style: "bold-pop", position: "bottom", look: looks[k % looks.length] } }, ctx);
     tl.captions = { style: "bold-pop", position: "bottom", look: looks[k % looks.length] };
+    tl.audio = { ...(tl.audio ?? { channels: "stereo", gainDb: 0, denoise: false, voice: false }), normalize: true };
     await actOutBest(tl, ctx, (p, m) => tell((k + p) / found.length, `Video ${k + 1} of ${found.length}: ${m.toLowerCase()}`), { all: true, wish }).catch((e) => console.warn("clip:", (e as Error).message));
     buildCaptionCues(tl, ctx);
     out.push({ name: `${k + 1}. ${c.title}`.slice(0, 60), timeline: tl });
