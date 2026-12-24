@@ -153,7 +153,9 @@ export async function runPrompt(input: PromptInput, ctx: Ctx): Promise<EditResul
     try {
       const plan = await planWithClaude(input, tl, ctx);
       const notes = await applyOps(tl, plan.ops.map(readOp), input, ctx);
-      const kept = remember(plan.remember);
+      // the free AI likes to make a rule out of everything: only when the words really ask for one
+      const lasting = !isLocal() || /\b(always|never|every time|from now on|remember|stop (?:using|doing|adding|putting)|i (?:hate|told you)|don'?t ever|in the future|next time)\b/i.test(input.prompt);
+      const kept = lasting ? remember(plan.remember) : [];
       return { timeline: tl, explanation: [...plan.explanation, ...notes, ...(plan.cannot ? [plan.cannot] : []), ...kept.map((k) => `I'll remember this from now on: ${k}`)], usedAI: true };
     } catch (e) {
       console.warn("Claude planning failed, falling back:", (e as Error).message);
