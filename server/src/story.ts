@@ -709,7 +709,7 @@ function tighten(c: Clip, start: number, end: number, min: number, pad: number):
 const LOOKS: Record<Look, Partial<ColorGrade>> = { normal: {}, "black-and-white": { saturation: 0, contrast: 1.12 }, warm: { temp: 0.45, saturation: 1.1 }, cold: { temp: -0.45, saturation: 0.75 } };
 const SIZES = { big: 10, medium: 6.5, small: 4.4 }, TALL_SIZES = { big: 5.6, medium: 3.2, small: 2.5 };
 /** Sizes of the dressed-up texts (see textlook.ts): in a wide frame and in an upright one. */
-const LOOK_SIZES = { "name-tag": [5, 2.7], family: [12, 6], chapter: [6, 3.1], meme: [8, 4] } as const;
+const LOOK_SIZES = { "name-tag": [5, 2.7], family: [12, 6], chapter: [6, 3.1], glam: [5, 2.7], meme: [8, 4] } as const;
 
 /** Breaks words into lines of at most `max` letters and about the same length, keeping the breaks already there. */
 const wrap = (s: string, max: number) => {

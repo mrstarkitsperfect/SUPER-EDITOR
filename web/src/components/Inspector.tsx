@@ -243,6 +243,7 @@ export function Inspector({ timeline, selected, multicams, sfx, media, onChange,
         <>
           <ScenePanel key={item.id} item={item} asset={media.find((m) => m.id === item.assetId)} busy={busy} onScene={onScene} />
           <Slider label="Zoom" value={item.zoom} min={1} max={2} step={0.01} onChange={(v) => edit((it) => { if (it.type === 'clip') it.zoom = v })} />
+          <Slider label="Slow push in" value={item.push ?? 0} min={0} max={0.3} step={0.01} onChange={(v) => edit((it) => { if (it.type === 'clip') { if (v > 0) it.push = v; else delete it.push } })} />
           <label className="field"><span>Speed</span>
             <select value={String(item.speed ?? 1)} onChange={(e) => edit((it) => {
               if (it.type !== 'clip') return

@@ -281,7 +281,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
   const shake = shaking ? `translate(${(Math.sin(playhead * 47) * frame.w * 0.015).toFixed(1)}px, ${(Math.cos(playhead * 39) * frame.h * 0.015).toFixed(1)}px) ` : ''
   const pictureStyle: React.CSSProperties = {
     opacity: 1,
-    transform: `${shake}scale(${(clip?.zoom ?? 1) * (shaking ? 1.04 : 1)})`,
+    transform: `${shake}scale(${(clip?.zoom ?? 1) * (1 + (clip?.push ?? 0) * clamp01((playhead - (clip?.start ?? 0)) / (clip?.duration || 1))) * (shaking ? 1.04 : 1)})`,
     filter: `${resolved?.color ? 'url(#cf-now) ' : ''}${colorFilter(timeline.color)}`,
     objectFit: blurFit ? 'contain' : 'cover',
   }
@@ -440,7 +440,7 @@ export function Preview({ timeline, sources, sfx, playhead, playing, onTime, onP
           it.type === 'text' ? <TextOverlay key={it.id} it={it} t={playhead} frameH={frame.h} frameW={frame.w} onPick={onPickText && !drawing ? (type) => onPickText(it.id, type) : undefined}
             area={textArea(it, timeline, (c) => resolveClip(c, c.start, sources)?.asset, aspectRatio(timeline.aspect))} />
             : it.type === 'effect' ? <EffectOverlay key={it.id} fx={it} t={playhead} />
-            : it.type === 'flash' ? <div key={it.id} className="overlay-flash" style={{ background: it.color, opacity: 0.92 * (1 - clamp01((playhead - it.start) / it.duration) * 0.6) }} />
+            : it.type === 'flash' ? <div key={it.id} className="overlay-flash" style={{ background: it.color, opacity: 0.92 * (1 - clamp01((playhead - it.start) / it.duration)) }} />
               : null,
         )}
         <RegionLayer regions={regions} drawing={drawing} onRegions={onRegions} />

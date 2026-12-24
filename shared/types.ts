@@ -398,6 +398,8 @@ export interface ClipItem extends ItemBase {
    * they are talking about. `offset` is added to the picture's source time, so splitting or trimming keeps sync.
    */
   sound?: { assetId: string; offset: number };
+  /** Slow push in while the clip plays: 0.06 ends 6% closer than it started. */
+  push?: number;
   /** How fast the picture plays: 0.5 is half speed (slow motion). Its own sound is off then; `sound` still plays normally. */
   speed?: number;
   /** Color adjustments for this clip only. */
@@ -405,7 +407,7 @@ export interface ClipItem extends ItemBase {
 }
 
 /** Dressed-up kinds of text; each line of the words has its own job. See textlook.ts. */
-export type TextLook = "name-tag" | "family" | "chapter" | "meme";
+export type TextLook = "name-tag" | "family" | "chapter" | "glam" | "meme";
 
 export interface TextItem extends ItemBase {
   type: "text";
