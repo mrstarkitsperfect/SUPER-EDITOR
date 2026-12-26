@@ -430,7 +430,20 @@ function toBeat(b: RawBeat, kit: Kit): Step | null {
 function talkBeat(c: Clip, i: number, j: number, type: Beat["type"], cutaways: Beat["cutaways"] = []): Beat {
   const s = c.lines[i].start, e = c.lines[j].end;
   const before = c.lines[i - 1]?.end ?? 0, after = c.lines[j + 1]?.start ?? c.a.duration;
-  return { type, clip: c, start: Math.max(before, s - 0.14, before + (s - before) * 0.35), end: Math.min(after, e + (type === "talk" ? 0.5 : 0.28), Math.max(e + 0.02, after - 0.05)), cutaways };
+  const air = Math.max(type === "talk" ? 0.5 : 0.28, laughAfter(c, s, e, after));
+  return { type, clip: c, start: Math.max(before, s - 0.14, before + (s - before) * 0.35), end: Math.min(after, e + air, Math.max(e + 0.02, after - 0.05)), cutaways };
+}
+
+/** Seconds of laughing or shouting right after a line, so the cut waits until the funny part is over. Up to 2.5 seconds, and only when it is about as loud as the talking. */
+export function laughAfter(c: Clip, s: number, e: number, after: number): number {
+  const env = c.a.analysis?.envelope ?? [], talk = env.slice(Math.floor(s * 10), Math.ceil(e * 10));
+  if (!talk.length) return 0;
+  const loud = mean(talk) * 0.6, from = Math.ceil(e * 10), last = Math.min(env.length, Math.floor(Math.min(after, e + 2.5) * 10));
+  let end = 0, quiet = 0;
+  for (let i = from; i < last && quiet < 5; i++) {
+    if (env[i] >= loud) { quiet = 0; end = (i + 1) / 10 - e + 0.15; } else quiet++;
+  }
+  return end;
 }
 
 async function planWithClaude(clips: Clip[], book: Playbook, o: StoryOptions, target: number, songs: SoundtrackInfo[], u: (p: number, m: string) => void, part?: Part): Promise<Plan> {
@@ -709,7 +722,7 @@ function tighten(c: Clip, start: number, end: number, min: number, pad: number):
 const LOOKS: Record<Look, Partial<ColorGrade>> = { normal: {}, "black-and-white": { saturation: 0, contrast: 1.12 }, warm: { temp: 0.45, saturation: 1.1 }, cold: { temp: -0.45, saturation: 0.75 } };
 const SIZES = { big: 10, medium: 6.5, small: 4.4 }, TALL_SIZES = { big: 5.6, medium: 3.2, small: 2.5 };
 /** Sizes of the dressed-up texts (see textlook.ts): in a wide frame and in an upright one. */
-const LOOK_SIZES = { "name-tag": [5, 2.7], family: [12, 6], chapter: [6, 3.1], meme: [8, 4] } as const;
+const LOOK_SIZES = { "name-tag": [5, 2.7], family: [12, 6], chapter: [6, 3.1], glam: [5, 2.7], meme: [8, 4] } as const;
 
 /** Breaks words into lines of at most `max` letters and about the same length, keeping the breaks already there. */
 const wrap = (s: string, max: number) => {

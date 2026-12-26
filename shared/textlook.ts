@@ -7,6 +7,7 @@ export const TEXT_LOOKS: { id: TextLook; name: string; lines: string }[] = [
   { id: "name-tag", name: "Name tag", lines: "Line 1: the name. Line 2: who they are, or a joke." },
   { id: "family", name: "Family name", lines: "Line 1: small word (THE). Line 2: the name. Line 3: their tagline." },
   { id: "chapter", name: "Chapter title", lines: "Line 1: small line (Saturday). Line 2: the title. Line 3: what is about to happen." },
+  { id: "glam", name: "Glamour", lines: "Two lines: the name, then who they are. Three lines: a scene title, with a small line above and a sentence below." },
   { id: "meme", name: "Meme text", lines: "Big white letters with a black edge." },
 ];
 
@@ -32,7 +33,7 @@ export interface TextPart {
   halo?: boolean;
 }
 
-const RED = "#c1121f", GOLD = "#f4d58d", WHITE = "#ffffff";
+const RED = "#c1121f", GOLD = "#f4d58d", CHAMPAGNE = "#f3dfc1", WHITE = "#ffffff";
 
 const letters = (s: string, f: Font) => { let w = 0; for (const c of s) w += c === " " ? 0.25 : /[A-Z0-9&@#%]/.test(c) ? f.up : f.low; return w; };
 const width = (s: string, f: Font, px: number, spread: number) => letters(s, f) * px + s.length * spread;
@@ -90,6 +91,20 @@ export function textParts(it: Pick<TextItem, "text" | "look" | "size" | "color">
       ...(small ? [part([small.toUpperCase()], BEBAS, px * 0.72, WHITE, { plate: RED, spread: 0.12 })] : []),
       part([head.toUpperCase()], ANTON, px * 1.75, WHITE, { edge: 0.03, spread: 0.01, halo: true }, head.length < 12),
       ...(under.length ? [part(under, INTER, px * 0.72, WHITE, { edge: 0.07, gap: 0.1, halo: true })] : []),
+    ];
+  }
+  if (it.look === "glam") {
+    // no plates: thin spaced capitals and a soft serif, the way glossy celebrity shows do it
+    const small = rows.length > 2 ? rows.shift()! : "";
+    const [head, ...under] = rows;
+    if (!small) return [
+      part([head.toUpperCase()], INTER, px * 1.15, WHITE, { spread: 0.2, edge: 0.03, halo: true }, true),
+      ...(under.length ? [part(under, ITALIC, px * 0.88, CHAMPAGNE, { edge: 0.04, gap: 0.02, halo: true })] : []),
+    ];
+    return [
+      part([small.toUpperCase()], INTER, px * 0.66, CHAMPAGNE, { spread: 0.26, edge: 0.04, halo: true }),
+      part([head], SERIF, px * 1.6, WHITE, { edge: 0.02, halo: true }),
+      part(under, ITALIC, px * 0.82, WHITE, { edge: 0.05, gap: 0.08, halo: true }),
     ];
   }
   return [part(rows.map((r) => r.toUpperCase()), ANTON, px, it.color || WHITE, { edge: 0.09 })];

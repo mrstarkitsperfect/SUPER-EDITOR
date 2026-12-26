@@ -38,7 +38,10 @@ const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60))
 
 /** Camera color match: channel gains, then contrast around mid grey. */
 export function colorFixFilter(f: ColorFix): string {
-  return `colorchannelmixer=rr=${f.r.toFixed(3)}:gg=${f.g.toFixed(3)}:bb=${f.b.toFixed(3)},eq=contrast=${f.contrast.toFixed(3)}:brightness=${f.brightness.toFixed(3)}:saturation=${(f.saturation ?? 1).toFixed(3)}`;
+  // ffmpeg refuses a gain above 2 (one stop brighter), so a bigger lift is done in two passes
+  const passes = Math.max(f.r, f.g, f.b) > 2 ? 2 : 1, gain = (x: number) => Math.pow(Math.max(0, x), 1 / passes).toFixed(3);
+  const lift = Array(passes).fill(`colorchannelmixer=rr=${gain(f.r)}:gg=${gain(f.g)}:bb=${gain(f.b)}`).join(",");
+  return `${lift},eq=contrast=${f.contrast.toFixed(3)}:brightness=${f.brightness.toFixed(3)}:saturation=${(f.saturation ?? 1).toFixed(3)}`;
 }
 
 /** ffmpeg filters for the main-audio fixes (empty string when nothing is on). */
@@ -149,6 +152,9 @@ function shotFilter(s: Shot, input: number, out: string, ctx: Ctx, W: number, H:
   const g = c.multicamId ? ctx.multicams.find((m) => m.id === c.multicamId) : undefined;
   const fix = fixFor(g, a.id, c.grade);
   const z = Math.max(1, c.zoom || 1);
+  // a slow push in runs over the whole clip, also when the clip is rendered in several pieces
+  const push = Math.max(0, c.push ?? 0);
+  const closer = push > 0 ? `*(1+${n(push)}*min(1,max(0,(t+${n(s.from / fps - c.start)})/${n(c.duration)})))` : "";
   const v = speedOf(c);
   // slow motion from a file without enough frames: the ones in between are worked out from how things move.
   // Blending neighbours instead shows two faces at once. It is slow work, so it never works on more than 720p.
@@ -167,6 +173,7 @@ function shotFilter(s: Shot, input: number, out: string, ctx: Ctx, W: number, H:
   } else {
     pic = `${pre},scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=increase${slow ? "" : conv},crop=${W}:${H}${colour}`;
   }
+  if (closer) pic += `,scale=w='2*round(${W / 2}${closer})':h='2*round(${H / 2}${closer})':eval=frame,crop=${W}:${H}`;
   const d = frames / fps;
   return pic +
     (lead > 0 ? `,tpad=start_duration=${n(lead)}:color=black` : "") +
@@ -235,7 +242,9 @@ function lookFilters(tl: Timeline, W: number, H: number, fpsExpr: string, assFil
     });
   }
   for (const f of videoTracks.flatMap((t) => t.items.filter((i): i is FlashItem => i.type === "flash"))) {
-    chain += `,drawbox=x=0:y=0:w=iw:h=ih:color=${f.color.replace("#", "0x")}@0.92:t=fill:enable='between(t,${n(f.start)},${n(f.start + f.duration)})'`;
+    // like a camera flash: bright at once, then gone in steps too short to notice
+    const steps = Math.max(1, Math.round(f.duration / 0.034));
+    for (let i = 0; i < steps; i++) chain += `,drawbox=x=0:y=0:w=iw:h=ih:color=${f.color.replace("#", "0x")}@${(0.92 * (1 - i / steps)).toFixed(2)}:t=fill:enable='gte(t,${n(f.start + (i * f.duration) / steps)})*lt(t,${n(f.start + ((i + 1) * f.duration) / steps)})'`;
   }
   if (assFile) chain += `,ass=filename=${assFile}:fontsdir=fonts`;
   filters.push(chain + "[look]");

@@ -83,7 +83,7 @@ const Op = z.object({
   fadeIn: z.number().nullable(),
   fadeOut: z.number().nullable(),
   // memes, looks
-  look: z.enum(["plain", "name-tag", "family", "chapter", "meme"]).nullable().describe("add_text, edit_text: a dressed-up look. name-tag = reality show lower third (line 1 name, line 2 who they are); family = big gold family or team name (line 1 THE, line 2 the name, line 3 their tagline); chapter = section title (line 1 small, line 2 title, line 3 one sentence); meme = white letters with a black edge"),
+  look: z.enum(["plain", "name-tag", "family", "chapter", "glam", "meme"]).nullable().describe("add_text, edit_text: a dressed-up look. name-tag = reality show lower third (line 1 name, line 2 who they are); family = big gold family or team name (line 1 THE, line 2 the name, line 3 their tagline); chapter = section title (line 1 small, line 2 title, line 3 one sentence); glam = glossy celebrity reality show, elegant with no plates (two lines: name, who they are; three lines: small line, scene title, one sentence); meme = white letters with a black edge"),
   cutaway: z.boolean().nullable().describe("insert_meme: true = shown over the picture while the talking goes on; false = full screen between two shots"),
   // remove_items
   itemIds: z.array(z.string()).nullable(),

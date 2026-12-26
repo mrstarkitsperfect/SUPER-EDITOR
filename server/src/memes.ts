@@ -8,18 +8,18 @@ import { grab } from "./grab.ts";
 import { PHOTO_SECONDS, photoClip } from "./photo.ts";
 import { DIRS, assetPath, db, save, urlFor } from "./store.ts";
 
-/** Blank templates of the open-source memegen project. The pictures belong to the shows, films and people in them. */
+/** Moving versions come from Giphy, blank templates from the open-source memegen project. The pictures belong to the shows, films and people in them. */
 const FROM = "https://raw.githubusercontent.com/jacebrowning/memegen/main/templates";
 
-interface Meme { id: string; name: string; when: string; file: string }
-const M = (id: string, name: string, when: string, ext = "jpg"): Meme => ({ id, name, when, file: `default.${ext}` });
+interface Meme { id: string; name: string; when: string; file: string; /** The moving version on Giphy, and the second its best part starts. */ moves?: string; from?: number }
+const M = (id: string, name: string, when: string, ext = "jpg", moves?: string, from?: number): Meme => ({ id, name, when, file: `default.${ext}`, moves, from });
 export const MEMES: Meme[] = [
   M("fine", "This is fine (dog in the fire)", "everything is going wrong and someone acts calm", "gif"),
-  M("math-lady", "Confused math lady", "nobody can follow the rules, the score or the plan; confused"),
-  M("kombucha", "Kombucha girl", "tasting something: disgust, then maybe", "png"),
-  M("saltbae", "Salt Bae", "someone cooks or seasons like a professional chef"),
+  M("math-lady", "Confused math lady", "nobody can follow the rules, the score or the plan; confused", "jpg", "WRQBXSCnEFJIuxktnw", 1.4),
+  M("kombucha", "Kombucha girl", "tasting something: disgust, then maybe", "png", "YoPETEwf7sbCdo1LMi"),
+  M("saltbae", "Salt Bae", "someone cooks or seasons like a professional chef", "jpg", "3o7P4F86TAI9Kz7XYk"),
   M("pikachu", "Surprised Pikachu", "shocked by something they should have seen coming"),
-  M("michael-scott", "Michael Scott yelling", "no, please, no: horror at bad news or a bad idea"),
+  M("michael-scott", "Michael Scott yelling", "no, please, no: horror at bad news or a bad idea", "jpg", "vyTnNTrs3wqQ0UIvwE"),
   M("harold", "Hide the pain Harold", "smiling through something awful, polite suffering"),
   M("both", "Why not both?", "two choices, or people refuse to choose; both", "gif"),
   M("rollsafe", "Roll Safe (tapping his head)", "a plan that is clever and stupid at the same time; smart, think", "gif"),
@@ -33,7 +33,7 @@ export const MEMES: Meme[] = [
   M("spiderman", "Pointing Spider-Men", "two people who are exactly the same, or blame each other; same, twins"),
   M("disastergirl", "Disaster girl", "someone enjoys the chaos they caused"),
   M("slap", "The slap", "a comeback that hurt; slap"),
-  M("facepalm", "Facepalm", "embarrassed for someone, a silly mistake"),
+  M("facepalm", "Facepalm", "embarrassed for someone, a silly mistake", "jpg", "TJawtKM6OCKkvwCIqX"),
   M("grumpycat", "Grumpy cat", "no; someone in a bad mood, not a morning person; grumpy"),
   M("success", "Success kid", "a small victory; yes, won"),
   M("stonks", "Stonks", "a deal, a bet or a score going up", "png"),
@@ -77,18 +77,32 @@ export async function memeAsset(mid: string): Promise<MediaAsset | null> {
   if (mid.startsWith("own:")) return own().find((a) => a.id === mid.slice(4)) ?? null;
   const m = MEMES.find((x) => x.id === mid);
   if (!m) return null;
-  const aid = `meme_${mid}`, have = db.media.find((x) => x.id === aid);
-  if (have && fs.existsSync(assetPath(have))) return have;
-  const got = await grab(`${FROM}/${mid}/${m.file}`, 30_000);
-  if (!got) throw new Error(`The "${m.name}" meme couldn't be downloaded. Check the internet connection, or put your own memes in a folder called "memes" and link it.`);
-  const raw = path.join(DIRS.tmp, `${aid}${path.extname(m.file)}`), file = path.join(DIRS.media, `${aid}.mp4`), thumb = path.join(DIRS.thumbs, `${aid}.jpg`);
+  const aid = `meme_${mid}`, have = db.media.find((x) => x.id === aid), file = path.join(DIRS.media, `${aid}-moving.mp4`), thumb = path.join(DIRS.thumbs, `${aid}.jpg`);
+  if (have && fs.existsSync(assetPath(have)) && assetPath(have) === file) return have;
+  const old = have && fs.existsSync(assetPath(have)) ? have : null; // frozen, from before memes moved: better than none without internet
+  const clip = m.moves ? await grab(`https://i.giphy.com/media/${m.moves}/giphy.mp4`, 30_000) : null;
+  const got = clip ?? (await grab(`${FROM}/${mid}/${m.file}`, 30_000));
+  if (!got) { if (old) return old; throw new Error(`The "${m.name}" meme couldn't be downloaded. Check the internet connection, or put your own memes in a folder called "memes" and link it.`); }
+  const raw = path.join(DIRS.tmp, `${aid}${clip ? ".mp4" : path.extname(m.file)}`), still = path.join(DIRS.tmp, `${aid}-still.mp4`);
   fs.writeFileSync(raw, got);
+  const make = async (input: string[], vf: string) => {
+    const r = await run("ffmpeg", ["-y", "-v", "error", ...input, "-t", String(PHOTO_SECONDS), "-vf", `${vf},format=yuv420p,setsar=1`, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart", file]);
+    if (r.code !== 0) throw new Error(`The "${m.name}" meme couldn't be read.`);
+  };
   try {
-    if (m.file.endsWith(".gif")) {
-      const r = await run("ffmpeg", ["-y", "-v", "error", "-ignore_loop", "0", "-i", raw, "-t", String(PHOTO_SECONDS), "-vf", "fps=15,scale=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p,setsar=1", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart", file]);
-      if (r.code !== 0) throw new Error(`The "${m.name}" meme couldn't be read.`);
-    } else await photoClip(raw, file);
-  } finally { fs.rmSync(raw, { force: true }); }
+    const even = "scale=ceil(iw/2)*2:ceil(ih/2)*2";
+    if (clip) {
+      // what comes before the best part is played last, when it starts over
+      const at = m.from ?? 0;
+      await make(["-stream_loop", "-1", "-i", raw], `trim=start=${at},setpts=PTS-STARTPTS,fps=15,${even}`);
+    } else if (m.file.endsWith(".gif")) await make(["-ignore_loop", "0", "-i", raw], `fps=15,${even}`);
+    else {
+      // it has always been a photo: a slow push in, so it never looks like a video that got stuck
+      await photoClip(raw, still);
+      const p = await probe(still, m.name), w = Math.ceil(p.width / 2) * 2, h = Math.ceil(p.height / 2) * 2;
+      await make(["-i", still], `fps=30,scale=${w * 3}:${h * 3},zoompan=z='1+0.16*(1-exp(-on/45))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${w}x${h}:fps=30`);
+    }
+  } finally { fs.rmSync(raw, { force: true }); fs.rmSync(still, { force: true }); }
   const info = await probe(file, m.name);
   await thumbnail(file, thumb, 0.5);
   if (have) db.media.splice(db.media.indexOf(have), 1); // its file was cleaned up: this is the new one
